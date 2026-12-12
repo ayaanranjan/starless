@@ -169,3 +169,54 @@ export function playCutscene(name, ctx) -> { promise, skip() }  // 'intro','l1_e
 export function buildMenuBackdrop(ctx) -> { update(dt), dispose() } // 3D space scene behind the main menu
 ```
 Cutscenes build their own temporary objects in ctx.scene, drive ctx.camera, use ctx.ui.subtitle/letterbox/fade, ctx.audio, ctx.fx; clean up after.
+
+---------------------------------------------------------------------------------------------------
+# v2 (2026-12-12): LONGER GAME, MORE HORROR — binding additions
+
+## Chapter order (8 chapters; positions decide "CHAPTER I..VIII", ids decide the file `src/levels/level<N>.js` where id = 'l<N>')
+| # | id | file | name | status |
+|---|---|---|---|---|
+| I | l1 | level1.js | THE DROWNING WORLD | exists |
+| II | l2 | level2.js | THE HOLLOW ARK | exists |
+| III | l4 | level4.js | THE HIVE | NEW |
+| IV | l5 | level5.js | THE LONG NIGHT | NEW |
+| V | l3 | level3.js | THE DARK BETWEEN | exists |
+| VI | l6 | level6.js | MIRROR | NEW |
+| VII | l7 | level7.js | HOMECOMING | NEW |
+| VIII | l8 | level8.js | THE HEART | NEW (finale) |
+`CONFIG.chapters = [{id, name, cutAfter}]` (src/config.js) is the single source of truth; `CONFIG.levels` is derived from it. The chapter number shown is the POSITION (roman numeral), never a level class's static title. Saves store `levelId` (old index-only saves are migrated by the old 3-chapter order).
+Transitions (`cutAfter`, played after that chapter): l1→'l1_end', l2→'t_hive', l4→'t_station', l5→'l2_end' (warp tunnel into the violet void — reused), l3→'t_mirror', l6→'t_home', l7→'t_heart', l8→'ending'.
+
+## Story bible v2 (new chapters)
+- **III THE HIVE**: the Ark is swallowed by the Harvester. Inside: a wet organic labyrinth (low ribbed tunnels, membranes, egg sacs, cocooned bodies of other species, bioluminescent nerve stems). Brood swarms hunt by sound. Goal: sever 4 nerve stems (hold E) to blind the hive — each cut triggers a hive alarm (red bioluminescent STROBE + screams) — then ride the spinal shaft down.
+- **IV THE LONG NIGHT**: an escape pod drifts to TETHYS STATION, the Kestrel expedition's research station orbiting a black hole ("the Maw": accretion disk visible through big windows, time dilation — clocks run wrong, logs dated decades apart). Frozen human station, frost, red emergency lights. **Husks** (frozen Kestrel crew) move only when nobody is looking. Goal: find 3 fuses, restart the reactor (STROBE emergency lights + alarm), open the hangar, launch the station's warp skiff into the black hole.
+- **V THE DARK BETWEEN**: (existing).
+- **VI MIRROR**: through the wormhole they find… the Perihelion, their own ship, intact but wrong: mirrored corridors, their own dead bodies in the medbay, writing on walls ("WE NEVER LEFT"). Doppelgangers of the crew (mimics wearing crew colors) hunt. Goal: recover 4 data cores from the ship's sections (quarters, medbay, engineering, observation), then reach the bridge and set course for Earth.
+- **VII HOMECOMING**: Earth. A small foggy town at night (houses, streetlights, gas station, church, power lines, a radio tower on the hill). Empty and silent; phones ring; **Hollows** (human-shaped, faces stretched, standing facing walls) turn when you approach. Goal: restore power at the substation (3 breakers — streetlights FLICKER/STROBE on), climb to the radio tower, transmit → the sky tears open like skin: it was never Earth. They are still inside the Harvester.
+- **VIII THE HEART**: the Harvester's heart chamber: a colossal beating heart (boss) in a cavern of flesh and bone, tendrils slam telegraphed impact zones, brood + wraiths spawn. Goal: sever 4 arteries (each makes the heart convulse: STROBE + screen shake + jump scare), then a collapsing escape run to the Perihelion's lifeboat → ending.
+
+## New ctx APIs (core, built by main.js + src/engine/scares.js)
+```js
+ctx.scare(kind, opts) -> bool   // LOCAL-only cosmetic jump scare; false if on cooldown (8s) unless opts.force
+  // kinds: 'face'     full-screen ghastly face (procedural) 0.25–0.4s + stinger + shake + glitch
+  //        'lunge'    a creature head/torso snaps right in front of the camera and vanishes (opts.style: 'stalker'|'husk'|'hollow'|'brood')
+  //        'blackout' flashlight + scene lights die 1.5–3s; when they return a figure stands close for a moment
+  //        'whisper'  positional whisper behind the player + subtle glitch, no visual
+  //        'shadow'   a silhouette darts across the view at 8–20m
+ctx.strobe({ duration = 2, hz = 8, color = 0xffffff, intensity = 0.7 })   // LOCAL; honors reduce-flashing
+ctx.addTrigger({ id, pos: Vector3, radius = 3, once = true, onEnter(localPlayerId) }) -> remove()  // fires on THIS client when the LOCAL player enters
+ctx.scareDirector = { enabled: true, minGap: 90, maxGap: 200 }   // ambient random scares while exploring; levels may tune/disable
+ctx.settings.reduceFlashing  // bool; when true strobes become a single slow dim pulse and fx.flash intensities are capped
+```
+Levels trigger scripted scares on every peer by calling ctx.scare/strobe inside onEvent, or locally via addTrigger. Use them generously but with rhythm (dread → release): at least 4 scripted scares per chapter plus strobes at the big beats.
+
+**Photosensitivity warning**: shown at every boot before the menu (and on `?test` it is skipped). Text warns about flashing lights/strobes; buttons CONTINUE and a "Reduce flashing" toggle; also in Settings.
+
+## New creature types (src/creatures/, same Creature API, opts {position, patrol, speed, damage, aggression})
+- `husk`: frozen human crew corpse (frosted suit, cracked visor). Moves ONLY while no living player's camera can see it (in any player's view cone ~70° and LOS); then fast (6 m/s), damage 30. Frozen pose otherwise, with faint ice creak when it has moved. Light does not stun it.
+- `brood`: small (0.5m) skittering many-legged swarmer; fast (6.5), weak (8 dmg), spawned in groups; dies/scatters when lit for 0.4s (returns later). Hunts by sound.
+- `hollow`: tall human in torn everyday clothes, face stretched long and blank; idles facing walls; when a player comes within ~9m it turns its head 180°, then walks (3 m/s) / sprints (6 m/s) when lit; damage 25.
+- `heart`: finale boss, decor+hazard (not a walker): giant beating heart (~20m) with 4 artery anchors (`heart.arteries[i]` world positions, `heart.sever(i)` visual), `heart.slam(pos)` telegraphs a tendril impact (2s red glow ring on ground, then impact: host calls ctx.damagePlayer for players within 3m). Beat rate rises as arteries are severed.
+
+## Dev harness
+`?autoplay` (with `?level=N&nocut&test&god`): src/dev/autoplay.js repeatedly teleports the local (host) player to the nearest enabled interactable and triggers it, logging `[autoplay] …` lines and `[autoplay] LEVEL COMPLETE <id>` when ctx.completeLevel fires. Every chapter must be completable this way (objectives reachable via interactables; timed sequences finish on their own). `tools/shot.sh` saves the page console next to the screenshot.
