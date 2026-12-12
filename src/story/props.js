@@ -766,3 +766,465 @@ export function makeCloudLayer({ count = 350, spread = 1400, y = 150, thick = 30
   const pts = new THREE.Points(geo, mat); pts.frustumCulled = false;
   return pts;
 }
+
+// ================================================================ v2 props (t_hive / t_station / t_mirror / t_home / t_heart)
+function mulberry(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+// ---------------------------------------------------------------- wet flesh (self-lit "headlamp" shading; walls, heart, vessels)
+// opts: base, vein (colors), scale (noise units per world unit), disp (vertex wobble), rib (+out/-in along local Z), ribFreq, fog, fogColor, headlight
+export function fleshMaterial(opts = {}) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 }, uPulse: { value: 0 }, uOff: { value: 0 },
+      uBase: { value: new THREE.Color(opts.base ?? 0x3a0a0e) }, uVein: { value: new THREE.Color(opts.vein ?? 0xff3030) },
+      uScale: { value: opts.scale ?? 0.05 }, uDisp: { value: opts.disp ?? 0 }, uRib: { value: opts.rib ?? 0 }, uRibF: { value: opts.ribFreq ?? 0.2 },
+      uFog: { value: opts.fog ?? 0.004 }, uFogC: { value: new THREE.Color(opts.fogColor ?? 0x000000) }, uHead: { value: opts.headlight ?? 1 },
+      uKey: { value: (opts.key || new THREE.Vector3(0, 0, 0)).clone() }, // optional world-space key light (direction * strength)
+    },
+    vertexShader: NOISE + `uniform float uTime, uScale, uDisp, uRib, uRibF, uOff; varying vec3 vP; varying vec3 vN; varying vec3 vW;
+      void main(){
+        vec3 p = position + vec3(0.0, 0.0, uOff);
+        vec3 q = p * uScale;
+        float d = (fbm3(q * 0.6 + vec3(0.0, uTime * 0.05, 0.0)) - 0.5) * uDisp;
+        d += uRib * pow(abs(sin(p.z * uRibF)), 6.0);
+        vec3 pos = position + normal * d;
+        vP = q; vN = normalize(mat3(modelMatrix) * normal);
+        vec4 w = modelMatrix * vec4(pos, 1.0); vW = w.xyz;
+        gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: NOISE + `uniform float uTime, uPulse, uFog, uHead; uniform vec3 uBase, uVein, uFogC, uKey; varying vec3 vP; varying vec3 vN; varying vec3 vW;
+      void main(){
+        vec3 N = normalize(vN); vec3 V = normalize(cameraPosition - vW);
+        float ndv = abs(dot(N, V));
+        float n = fbm(vP);
+        float m = fbm3(vP * 3.0 + 7.0);
+        float v1 = smoothstep(0.045, 0.0, abs(vnoise(vP * 1.7 + vec3(3.1)) - 0.5));
+        float v2 = smoothstep(0.03, 0.0, abs(vnoise(vP * 4.3 + vec3(9.7)) - 0.5));
+        float flow = 0.5 + 0.5 * sin(uTime * 2.0 - vP.z * 3.0 + n * 6.0);
+        vec3 col = uBase * (0.3 + 1.2 * n) * (0.35 + 0.65 * m);
+        col *= mix(1.0, 0.2 + 0.8 * ndv, uHead);
+        float kl = length(uKey); if (kl > 0.0) col += uBase * (0.4 + 0.8 * n) * max(dot(N, uKey / kl), 0.0) * kl;
+        col += uBase * 1.4 * uPulse * (0.4 + n);
+        col += uVein * (v1 * (0.5 + 0.8 * flow) + v2 * 0.35) * (0.3 + 1.4 * uPulse);
+        col += uVein * 0.18 * pow(1.0 - ndv, 3.0) * (0.5 + uPulse);
+        col += vec3(1.0, 0.85, 0.8) * pow(ndv, 18.0) * smoothstep(0.45, 0.7, m) * 0.3 * uHead;
+        col = mix(uFogC, col, exp(-length(cameraPosition - vW) * uFog));
+        gl_FragColor = vec4(col, 1.0); }`,
+  });
+}
+
+// ---------------------------------------------------------------- ribbed organic tunnel (camera inside, looking down -Z). update(t, off): off scrolls the walls (decrease = forward)
+export function makeFleshTunnel(opts = {}) {
+  const R = opts.radius ?? 9, L = opts.length ?? 420;
+  const geo = new THREE.CylinderGeometry(R, R, L, 64, 300, true).rotateX(Math.PI / 2);
+  const mat = fleshMaterial({ base: opts.base ?? 0x2a0c0c, vein: opts.vein ?? 0xff3a2a, scale: opts.scale ?? 0.16, disp: R * 0.7, rib: -R * 0.32, ribFreq: 0.2, fog: opts.fog ?? 0.025, fogColor: opts.fogColor ?? 0x000000, headlight: 1 });
+  mat.side = THREE.BackSide;
+  const mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false;
+  return { mesh, mat, update(t, off) { mat.uniforms.uTime.value = t; if (off != null) mat.uniforms.uOff.value = off; } };
+}
+
+// ---------------------------------------------------------------- inside-out flesh sphere (heart chamber)
+export function makeFleshCavern(R = 1500, opts = {}) {
+  const mat = fleshMaterial({ base: opts.base ?? 0x40090c, vein: opts.vein ?? 0xff2a20, scale: 3 / 400, disp: R * 0.2, fog: opts.fog ?? 0.0011, fogColor: opts.fogColor ?? 0x060000, headlight: 0.55 });
+  mat.side = THREE.BackSide;
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(R, 96, 64), mat); mesh.frustumCulled = false;
+  return { mesh, mat, update(t, pulse = 0) { mat.uniforms.uTime.value = t; mat.uniforms.uPulse.value = pulse; } };
+}
+
+// ---------------------------------------------------------------- the Harvester's heart (apex down). update(dt,t) -> true on each new beat
+export function makeHeart(R = 90) {
+  const group = new THREE.Group(); group.name = 'heart';
+  const mat = fleshMaterial({ base: 0x8a1a1e, vein: 0xff4a32, scale: 2.2 / R, disp: R * 0.06, fog: 0.0007, fogColor: 0x070000, headlight: 0.85, key: new THREE.Vector3(0.35, 0.55, 0.75).multiplyScalar(1.1) });
+  const geo = new THREE.SphereGeometry(R, 96, 64);
+  { const p = geo.attributes.position, v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i).divideScalar(R);
+      let { x, y, z } = v;
+      const k = y < 0 ? 1 + y * 0.55 : 1 + 0.08 * y;
+      x *= k; z *= k * 0.85; y *= 1.25;
+      if (v.y > 0) y += 0.16 * v.y * Math.abs(Math.cos(Math.atan2(z, x)));
+      if (v.y < 0) x -= v.y * v.y * 0.22;
+      const lump = 1 + 0.05 * Math.sin(x * 7 + 1) * Math.sin(y * 5) * Math.sin(z * 6 + 2);
+      p.setXYZ(i, x * lump * R, y * lump * R, z * lump * R);
+    }
+    geo.computeVertexNormals(); }
+  const body = new THREE.Mesh(geo, mat); group.add(body);
+  const defs = [[0.25, 0.1, 0.3, 1], [-0.3, 0.05, 0.27, -1], [0.05, -0.3, 0.2, 0.6], [-0.1, 0.35, 0.19, -0.4], [0.42, -0.2, 0.15, 1.6], [-0.45, -0.25, 0.14, -1.5]];
+  for (const [ox, oz, rr, bend] of defs) {
+    const pts = [new THREE.Vector3(ox * R, R * 0.9, oz * R), new THREE.Vector3(ox * R * 1.4 + bend * R * 0.4, R * 2.2, oz * R * 1.5), new THREE.Vector3(ox * R * 2.5 + bend * R * 1.2, R * 5, oz * R * 2.6), new THREE.Vector3(ox * R * 4 + bend * R * 1.6, R * 14, oz * R * 4)];
+    body.add(new THREE.Mesh(taperTube(new THREE.CatmullRomCurve3(pts), 40, rr * R, 10, 0.35), mat));
+  }
+  let ph = 0.5, rate = 0.75, conv = 0;
+  return {
+    group, mat, body,
+    set rate(v) { rate = v; }, get rate() { return rate; },
+    convulse(v = 1) { conv = Math.max(conv, v); },
+    update(dt, t) {
+      const prev = ph; ph = (ph + dt * rate) % 1;
+      const b0 = Math.exp(-Math.pow((ph - 0.04) / 0.05, 2)) + 0.65 * Math.exp(-Math.pow((ph - 0.24) / 0.05, 2));
+      conv = Math.max(0, conv - dt * 0.7);
+      const b = b0 + conv * (0.6 + 0.4 * Math.sin(t * 29));
+      body.scale.set(1 + 0.05 * b, 1 + 0.035 * b, 1 + 0.05 * b);
+      mat.uniforms.uPulse.value = Math.min(1.6, b); mat.uniforms.uTime.value = t;
+      this.pulse = b;
+      return ph < prev;
+    },
+    pulse: 0,
+  };
+}
+
+// ---------------------------------------------------------------- black hole "the Maw": horizon + Keplerian accretion disk + lensed far-side halo
+export function makeBlackHole(Rh = 240) {
+  const group = new THREE.Group(); group.name = 'blackhole';
+  const tilt = new THREE.Group(); group.add(tilt);
+  const horizon = new THREE.Mesh(new THREE.SphereGeometry(Rh, 48, 32), new THREE.MeshBasicMaterial({ color: 0x000000, fog: false }));
+  group.add(horizon);
+  const diskMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 }, uRh: { value: Rh }, uI: { value: 1 } },
+    vertexShader: `varying vec3 vL; varying vec3 vW; varying vec3 vT;
+      void main(){ vL = position; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz;
+        vT = normalize(mat3(modelMatrix) * vec3(-position.z, 0.0, position.x));
+        gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: NOISE + `uniform float uTime, uRh, uI; varying vec3 vL; varying vec3 vW; varying vec3 vT;
+      void main(){
+        float r = length(vL.xz) / uRh;
+        float a = atan(vL.z, vL.x) + uTime * 0.9 / pow(r, 1.5);
+        vec2 cs = vec2(cos(a), sin(a));
+        float n = fbm(vec3(cs * 1.2, r * 9.0));
+        float n2 = vnoise(vec3(cs * 3.0, r * 26.0));
+        float inner = smoothstep(1.5, 1.95, r), outer = 1.0 - smoothstep(3.4, 6.0, r);
+        float temp = pow(1.95 / max(r, 1.95), 1.6);
+        float dens = 0.3 + 1.0 * n + 0.5 * n2;
+        vec3 V = normalize(cameraPosition - vW);
+        float dop = 1.0 + 0.5 * dot(normalize(vT), V);
+        float I = inner * outer * temp * dens * dop * dop * uI;
+        vec3 col = mix(vec3(0.6, 0.1, 0.03), vec3(1.0, 0.5, 0.16), smoothstep(0.12, 0.5, temp));
+        col = mix(col, vec3(1.0, 0.92, 0.78), smoothstep(0.55, 1.0, temp));
+        gl_FragColor = vec4(col * I * 2.2, clamp(I, 0.0, 1.0)); }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  });
+  const disk = new THREE.Mesh(new THREE.RingGeometry(Rh * 1.45, Rh * 6.2, 256, 8).rotateX(-Math.PI / 2), diskMat);
+  disk.frustumCulled = false; tilt.add(disk);
+  const haloMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 }, uI: { value: 1 }, uUp: { value: new THREE.Vector2(0, 1) } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: NOISE + `uniform float uTime, uI; uniform vec2 uUp; varying vec2 vUv;
+      void main(){
+        vec2 p0 = (vUv - 0.5) * 8.0; vec2 p = vec2(dot(p0, vec2(uUp.y, -uUp.x)), dot(p0, uUp));
+        float d = length(p); float ang = atan(p.y, p.x);
+        float ring = exp(-pow((d - 1.05) / 0.03, 2.0)) * 1.05;
+        float a = ang + uTime * 0.22;
+        float n = fbm3(vec3(cos(a) * 1.6, sin(a) * 1.6, d * 7.0 - uTime * 0.15));
+        float band = smoothstep(1.07, 1.16, d) * (1.0 - smoothstep(1.2, 2.3, d));
+        float vert = 0.25 + 0.75 * pow(abs(p.y) / max(d, 0.001), 1.3);
+        float glow = exp(-(d - 1.0) * 1.3) * step(1.0, d) * 0.12;
+        float I = (ring + band * (0.35 + 1.0 * n) * vert + glow) * uI * (0.85 + 0.25 * sign(p.y));
+        vec3 col = mix(vec3(1.0, 0.45, 0.15), vec3(1.0, 0.93, 0.8), clamp(ring, 0.0, 1.0));
+        gl_FragColor = vec4(col * I, clamp(I, 0.0, 1.0)); }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const halo = new THREE.Mesh(new THREE.PlaneGeometry(Rh * 8, Rh * 8), haloMat); halo.frustumCulled = false; group.add(halo);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture('rgba(255,170,90,0.9)', 'rgba(255,110,40,0.25)'), color: 0xffa060, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.35, fog: false }));
+  glow.scale.setScalar(Rh * 16); group.add(glow);
+  const n = new THREE.Vector3(), q = new THREE.Quaternion();
+  return {
+    group, tilt, disk, diskMat, haloMat,
+    setIntensity(v) { diskMat.uniforms.uI.value = v; haloMat.uniforms.uI.value = v; glow.material.opacity = 0.35 * v; },
+    update(cam, t) {
+      diskMat.uniforms.uTime.value = t; haloMat.uniforms.uTime.value = t;
+      if (!cam) return;
+      group.updateMatrixWorld();
+      group.getWorldQuaternion(q).invert(); halo.quaternion.copy(q).multiply(cam.quaternion);
+      n.set(0, 1, 0).applyQuaternion(tilt.getWorldQuaternion(q)).applyQuaternion(q.copy(cam.quaternion).invert());
+      const l = Math.hypot(n.x, n.y) || 1; haloMat.uniforms.uUp.value.set(n.x / l, n.y / l);
+    },
+  };
+}
+
+// ---------------------------------------------------------------- TETHYS station (ring in XY, spine along Z; hangar at -Z)
+export function makeRingStation() {
+  const group = new THREE.Group(); group.name = 'tethys';
+  const rnd = mulberry(42);
+  const hull = new THREE.MeshStandardMaterial({ color: 0x9aa3ac, roughness: 0.6, metalness: 0.55 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x23282e, roughness: 0.8, metalness: 0.4 });
+  const frost = new THREE.MeshStandardMaterial({ color: 0xcfdbe6, roughness: 0.95, metalness: 0.05 });
+  const panel = new THREE.MeshStandardMaterial({ color: 0x0d1a33, roughness: 0.35, metalness: 0.8, emissive: 0x050a18 });
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 64; const g = c.getContext('2d');
+  g.fillStyle = '#000'; g.fillRect(0, 0, 1024, 64);
+  for (const y of [14, 26, 38, 50]) for (let x = 2; x < 1024; x += 9) {
+    const r = rnd(); if (r < 0.7) continue;
+    g.fillStyle = r < 0.93 ? `rgb(${200 + rnd() * 55 | 0},${20 + rnd() * 30 | 0},${10 + rnd() * 20 | 0})` : 'rgb(190,215,235)'; g.fillRect(x, y, 6, 5);
+  }
+  const winTex = new THREE.CanvasTexture(c); winTex.colorSpace = THREE.SRGBColorSpace; winTex.wrapS = THREE.RepeatWrapping;
+  const ringMat = new THREE.MeshStandardMaterial({ color: 0x8c949c, roughness: 0.5, metalness: 0.6, emissive: 0xffffff, emissiveMap: winTex, emissiveIntensity: 0.3 });
+  const ring = new THREE.Group(); group.add(ring);
+  const GAP = 0.42;
+  ring.add(new THREE.Mesh(new THREE.TorusGeometry(60, 5.5, 16, 160, Math.PI * 2 - GAP), ringMat));
+  for (let i = 0; i < 4; i++) { const a = (i / 4) * Math.PI * 2 + 0.6; const f = new THREE.Mesh(new THREE.TorusGeometry(60, 5.9, 8, 10, 0.12), frost); f.rotation.z = a; ring.add(f); }
+  for (let i = 0; i < 14; i++) {
+    const a = Math.PI * 2 - GAP + rnd() * GAP, r = 60 + (rnd() - 0.5) * 16;
+    const d = new THREE.Mesh(new THREE.BoxGeometry(1 + rnd() * 4, 1 + rnd() * 3, 1 + rnd() * 5), rnd() < 0.5 ? dark : frost);
+    d.position.set(Math.cos(a) * r, Math.sin(a) * r, (rnd() - 0.5) * 14); d.rotation.set(rnd() * 6, rnd() * 6, rnd() * 6); ring.add(d);
+  }
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.5;
+    const sp = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, 50, 8), dark);
+    sp.position.set(Math.cos(a) * 34, Math.sin(a) * 34, 0); sp.rotation.z = a - Math.PI / 2; ring.add(sp);
+  }
+  const zc = (rt, rb, h, s = 20) => new THREE.CylinderGeometry(rt, rb, h, s).rotateX(Math.PI / 2);
+  const add = (geo, m, x, y, z) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); group.add(o); return o; };
+  add(zc(10, 10, 26), hull, 0, 0, 0); add(zc(10.4, 10.4, 4), frost, 0, 0, 11);
+  add(zc(3, 3, 110, 12), hull, 0, 0, -60);
+  add(new THREE.BoxGeometry(18, 12, 22), hull, 0, 0, -120);
+  const hangarMat = new THREE.MeshBasicMaterial({ color: 0x220303 });
+  add(new THREE.PlaneGeometry(12, 7), hangarMat, 0, 0, -131.1).rotation.y = Math.PI;
+  for (const s of [-1, 1]) { add(new THREE.BoxGeometry(48, 0.4, 14), panel, s * 37, 0, 2); add(new THREE.BoxGeometry(30, 0.5, 9), dark, 0, s * 18, 26); }
+  add(zc(2, 6, 14, 12), dark, 0, 0, 22);
+  const glowT = glowTexture('rgba(255,60,40,1)', 'rgba(255,30,20,0.4)');
+  const beacons = [];
+  for (const [x, y, z] of [[60, 0, 0], [-60, 0, 0], [0, 60, 0], [0, -60, 0], [9, 6, -131], [-9, 6, -131], [0, 0, 30]]) {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowT, color: 0xff3020, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+    s.position.set(x, y, z); s.scale.setScalar(9); (Math.abs(x) === 60 || Math.abs(y) === 60 ? ring : group).add(s); beacons.push(s);
+  }
+  const em = new THREE.PointLight(0xff2a1a, 0, 320, 1); em.position.set(0, 0, -20); group.add(em);
+  let e = 0, t = 0;
+  return {
+    group, ring,
+    setEmergency(v) { e = v; },
+    update(dt) {
+      t += dt; ring.rotation.z += dt * 0.025;
+      const blink = (t % 1.1) < 0.55 ? 1 : 0.25;
+      ringMat.emissiveIntensity = 0.3 + e * 2.0 * blink; em.intensity = e * 6 * blink; hangarMat.color.setRGB(0.13 + 0.6 * e * blink, 0.01, 0.01);
+      for (let i = 0; i < beacons.length; i++) beacons[i].material.opacity = ((t + i * 0.37) % 2.0) < 0.35 ? 1 : 0.08 + 0.5 * e * blink;
+    },
+  };
+}
+
+// ---------------------------------------------------------------- escape pod (nose = -Z)
+export function makeEscapePod() {
+  const group = new THREE.Group(); group.name = 'pod';
+  const shell = new THREE.MeshStandardMaterial({ color: 0xd6d8d2, roughness: 0.5, metalness: 0.35 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x24282d, roughness: 0.7, metalness: 0.5 });
+  const scorch = new THREE.MeshStandardMaterial({ color: 0x3b2a22, roughness: 0.9, metalness: 0.2 });
+  const add = (geo, m, x, y, z) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); group.add(o); return o; };
+  add(new THREE.CapsuleGeometry(1.3, 2.6, 6, 16).rotateX(Math.PI / 2), shell, 0, 0, 0);
+  add(new THREE.CylinderGeometry(1.36, 1.36, 0.45, 16).rotateX(Math.PI / 2), dark, 0, 0, -0.5);
+  add(new THREE.CylinderGeometry(1.0, 1.4, 0.9, 16).rotateX(Math.PI / 2), scorch, 0, 0, 2.3);
+  add(new THREE.BoxGeometry(0.9, 0.35, 0.7), new THREE.MeshStandardMaterial({ color: 0x081018, emissive: 0x6fd6ff, emissiveIntensity: 1.4, roughness: 0.2 }), 0, 1.05, -1.4).rotation.x = -0.4;
+  for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2 + Math.PI / 4; add(new THREE.ConeGeometry(0.22, 0.5, 8).rotateX(-Math.PI / 2), dark, Math.cos(a) * 0.9, Math.sin(a) * 0.9, 2.85); }
+  const bl = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture('rgba(255,80,60,1)', 'rgba(255,40,30,0.4)'), color: 0xff4030, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  bl.position.set(0, 1.35, 0.6); bl.scale.setScalar(1.6); group.add(bl);
+  let t = 0;
+  return { group, update(dt) { t += dt; bl.material.opacity = (t % 1.0) < 0.15 ? 1 : 0.05; } };
+}
+
+// ---------------------------------------------------------------- EVA astronaut (faces +Z), crew color accent
+export function makeAstronaut(color = 0x4fd1ff) {
+  const group = new THREE.Group(); group.name = 'astronaut';
+  const suit = new THREE.MeshStandardMaterial({ color: 0xd8dbd6, roughness: 0.7, metalness: 0.05 });
+  const accent = new THREE.MeshStandardMaterial({ color, roughness: 0.5, emissive: color, emissiveIntensity: 0.3 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1d2025, roughness: 0.6, metalness: 0.4 });
+  const visorMat = new THREE.MeshStandardMaterial({ color: 0x030405, roughness: 0.06, metalness: 1.0, emissive: 0x05070a });
+  const m = (geo, mat, x, y, z, parent = group) => { const o = new THREE.Mesh(geo, mat); o.position.set(x, y, z); parent.add(o); return o; };
+  m(new THREE.CapsuleGeometry(0.28, 0.45, 4, 10), suit, 0, 1.2, 0);
+  m(new THREE.BoxGeometry(0.46, 0.55, 0.22), dark, 0, 1.25, -0.25);
+  m(new THREE.BoxGeometry(0.58, 0.08, 0.6), accent, 0, 1.43, 0);
+  const head = new THREE.Group(); head.position.set(0, 1.72, 0); group.add(head);
+  m(new THREE.SphereGeometry(0.21, 16, 12), suit, 0, 0, 0, head);
+  m(new THREE.SphereGeometry(0.195, 16, 12, Math.PI * 0.15, Math.PI * 0.7, Math.PI * 0.25, Math.PI * 0.42), visorMat, 0, 0, 0.03, head);
+  const arms = [];
+  for (const s of [-1, 1]) {
+    const piv = new THREE.Group(); piv.position.set(s * 0.36, 1.45, 0); group.add(piv); arms.push(piv);
+    m(new THREE.CapsuleGeometry(0.09, 0.5, 4, 8), suit, 0, -0.32, 0, piv);
+    m(new THREE.BoxGeometry(0.2, 0.06, 0.2), accent, 0, -0.08, 0, piv);
+    m(new THREE.CapsuleGeometry(0.11, 0.55, 4, 8), suit, s * 0.13, 0.55, 0);
+  }
+  return { group, head, arms };
+}
+
+// ---------------------------------------------------------------- a Hollow (tall, stretched blank face; faces +Z)
+export function makeHollowFigure() {
+  const group = new THREE.Group(); group.name = 'hollow';
+  const cloth = new THREE.MeshStandardMaterial({ color: 0x2b2a28, roughness: 0.95 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xbdb5a8, roughness: 0.7 });
+  const black = new THREE.MeshBasicMaterial({ color: 0x000000 });
+  const m = (geo, mat, x, y, z, sx = 1, sy = 1, sz = 1, parent = group) => { const o = new THREE.Mesh(geo, mat); o.position.set(x, y, z); o.scale.set(sx, sy, sz); parent.add(o); return o; };
+  m(new THREE.CapsuleGeometry(0.22, 0.75, 4, 10), cloth, 0, 1.5, 0, 1.15, 1, 0.7);
+  for (const s of [-1, 1]) { m(new THREE.CapsuleGeometry(0.09, 0.95, 4, 8), cloth, s * 0.12, 0.58, 0); m(new THREE.CapsuleGeometry(0.06, 1.05, 4, 8), skin, s * 0.34, 1.12, 0.02); }
+  m(new THREE.CylinderGeometry(0.06, 0.07, 0.4, 8), skin, 0, 2.08, 0);
+  const head = new THREE.Group(); head.position.set(0, 2.45, 0); group.add(head);
+  m(new THREE.SphereGeometry(0.16, 16, 14), skin, 0, 0, 0, 1, 2.1, 0.95, head);
+  for (const s of [-1, 1]) m(new THREE.SphereGeometry(0.035, 8, 8), black, s * 0.055, 0.12, 0.135, 1, 2.2, 0.5, head);
+  m(new THREE.SphereGeometry(0.04, 8, 8), black, 0, -0.2, 0.14, 0.7, 3.4, 0.4, head);
+  return { group, head };
+}
+
+// ---------------------------------------------------------------- night sky dome with a tear in it (gnomonic tear coords around uC)
+export function makeFleshSky(opts = {}) {
+  const R = opts.radius ?? 2600;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 }, uTear: { value: 0 }, uPulse: { value: 0 },
+      uC: { value: new THREE.Vector3(0, 0.7, -0.7).normalize() }, uA: { value: new THREE.Vector3(1, 0.15, 0).normalize() },
+      uZen: { value: new THREE.Color(opts.zenith ?? 0x01030a) }, uHor: { value: new THREE.Color(opts.horizon ?? 0x0b1018) },
+      uMoon: { value: (opts.moon || new THREE.Vector3(-0.5, 0.42, -0.6)).clone().normalize() },
+    },
+    vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: NOISE + `uniform float uTime, uTear, uPulse; uniform vec3 uC, uA, uZen, uHor, uMoon; varying vec3 vD;
+      void main(){
+        vec3 d = normalize(vD);
+        float h = clamp(d.y, 0.0, 1.0);
+        vec3 col = mix(uHor, uZen, pow(h, 0.45));
+        float cl = fbm3(vec3(d.xz / max(d.y + 0.15, 0.05) * 1.3, uTime * 0.01));
+        col += vec3(0.05, 0.06, 0.08) * smoothstep(0.45, 0.8, cl) * smoothstep(0.0, 0.3, d.y);
+        vec3 sp = d * 380.0; float s = hash3(floor(sp));
+        float star = step(0.985, s) * smoothstep(0.5, 0.0, length(fract(sp) - 0.5)) * (0.6 + 0.4 * sin(uTime * 3.0 + s * 100.0));
+        col += vec3(0.8, 0.85, 1.0) * star * smoothstep(0.05, 0.3, d.y) * (1.0 - smoothstep(0.55, 0.8, cl)) * 0.8;
+        float md = dot(d, normalize(uMoon));
+        col += vec3(0.85, 0.9, 1.0) * smoothstep(0.99955, 0.99975, md) * 0.9 + vec3(0.12, 0.15, 0.22) * pow(max(md, 0.0), 260.0);
+        float on = step(0.001, uTear);
+        vec3 C = normalize(uC); vec3 A = normalize(uA - C * dot(uA, C)); vec3 B = cross(C, A);
+        float z = dot(d, C);
+        float front = smoothstep(0.05, 0.15, z) * on;
+        vec2 q = vec2(dot(d, A), dot(d, B)) / max(z, 0.05);
+        float along = q.x / max(1.15 * uTear, 0.001);
+        float j = vnoise(vec3(q * 14.0, 1.0)) - 0.5, j2 = vnoise(vec3(q * 40.0, 3.0)) - 0.5;
+        float env = pow(max(1.0 - along * along, 0.0), 0.8);
+        float w = 0.24 * uTear * env;
+        float e = abs(q.y + 0.04 * sin(q.x * 5.0)) - (w + (j * 0.05 + j2 * 0.014) * uTear * env);
+        float ends = smoothstep(0.0, 0.12, env);
+        float inside = smoothstep(0.004, -0.004, e) * front * ends;
+        float rim = smoothstep(0.04 * uTear * env + 0.003, 0.0, e) * (1.0 - inside) * front * ends;
+        vec3 fp = vec3(q * 3.0, uTime * 0.05);
+        float fn = fbm(fp);
+        float vein = smoothstep(0.05, 0.0, abs(vnoise(fp * 2.0 + 4.0) - 0.5));
+        vec3 flesh = vec3(0.35, 0.03, 0.04) * (0.5 + 1.2 * fn) + vec3(1.0, 0.15, 0.08) * vein * (0.4 + 1.2 * uPulse);
+        flesh += vec3(1.0, 0.25, 0.1) * exp(-dot(q, q) * 2.0) * (0.35 + 1.1 * uPulse);
+        vec3 skin = mix(vec3(0.55, 0.38, 0.34), vec3(0.3, 0.03, 0.04), clamp(1.0 - e / (0.04 * uTear * env + 0.003), 0.0, 1.0));
+        col = mix(col, skin * (0.5 + 0.6 * fn), rim * 0.95);
+        col = mix(col, flesh, inside);
+        float glow = exp(-max(e, 0.0) * 9.0 / max(uTear, 0.05)) * uTear * front;
+        col += vec3(0.5, 0.05, 0.03) * glow * (0.3 + 0.7 * uPulse) * (1.0 - inside);
+        float cr = smoothstep(0.02, 0.0, abs(vnoise(vec3(q * 4.0, 7.0)) - 0.5)) * smoothstep(0.6 * uTear + 0.1, 0.0, max(e, 0.0)) * uTear * front;
+        col = mix(col, vec3(0.5, 0.03, 0.03) * (0.4 + uPulse), cr * (1.0 - inside) * 0.8);
+        gl_FragColor = vec4(col, 1.0); }`,
+    side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(R, 64, 40), mat);
+  mesh.frustumCulled = false; mesh.renderOrder = -20;
+  return {
+    mesh, mat,
+    setTear(v) { mat.uniforms.uTear.value = v; },
+    aim(center, axis) { mat.uniforms.uC.value.copy(center).normalize(); if (axis) mat.uniforms.uA.value.copy(axis).normalize(); },
+    update(cam, t, pulse = 0) { if (cam) mesh.position.copy(cam.position); mat.uniforms.uTime.value = t; mat.uniforms.uPulse.value = pulse; },
+  };
+}
+
+// ---------------------------------------------------------------- small foggy town at night (main street along X at z=0; radio tower on a hill at +X,-Z)
+export function makeTown(opts = {}) {
+  const rnd = mulberry(opts.seed ?? 1337);
+  const group = new THREE.Group(); group.name = 'town';
+  const M4 = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new THREE.Vector3(), P = new THREE.Vector3(), E = new THREE.Euler(), C = new THREE.Color();
+  const put = (im, i, x, y, z, ry, sx, sy, sz) => { E.set(0, ry, 0); Q.setFromEuler(E); P.set(x, y, z); S.set(sx, sy, sz); im.setMatrixAt(i, M4.compose(P, Q, S)); };
+  group.add(new THREE.Mesh(new THREE.PlaneGeometry(5000, 5000).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x10150f, roughness: 1 })));
+  const crossX = [-150, -60, 30, 120];
+  const roads = [[0, 0, 520, 12], [0, -150, 330, 10]]; for (const x of crossX) roads.push([x, 0, 11, 300]);
+  const roadIM = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x1a1b1d, roughness: 0.8, metalness: 0.15 }), roads.length);
+  roads.forEach(([x, z, w, d], i) => put(roadIM, i, x, 0.06 + i * 0.005, z, 0, w, 1, d)); group.add(roadIM);
+  const GAS = new THREE.Vector3(-100, 0, -24);
+  const houses = [];
+  const mk = (x, z, ry) => houses.push({ x, z, ry, w: 8 + rnd() * 4, d: 8 + rnd() * 3, h: rnd() < 0.3 ? 7 + rnd() * 1.5 : 4.5 + rnd() * 1.5, rh: 2.5 + rnd() * 1.6 });
+  for (let x = -240; x <= 240; x += 19) for (const s of [-1, 1]) {
+    const hx = x + (rnd() - 0.5) * 4, hz = s * (19 + rnd() * 3);
+    if (crossX.some((cx) => Math.abs(hx - cx) < 26) || rnd() < 0.12) continue;
+    if (s < 0 && Math.abs(hx - GAS.x) < 20) continue;
+    mk(hx, hz, s > 0 ? Math.PI : 0);
+  }
+  for (const cx of crossX) for (let z = -130; z <= 130; z += 19) for (const s of [-1, 1]) {
+    const hz = z + (rnd() - 0.5) * 4; if (Math.abs(hz) < 34 || Math.abs(hz + 150) < 18 || rnd() < 0.15) continue;
+    mk(cx + s * (17 + rnd() * 3), hz, s > 0 ? -Math.PI / 2 : Math.PI / 2);
+  }
+  const pal = [0xb8b2a4, 0x8f9aa3, 0x9c8f7d, 0x6f7a72, 0xc9c4b8, 0x7d6f66];
+  const houseIM = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), houses.length);
+  const roofIM = new THREE.InstancedMesh(new THREE.ConeGeometry(0.75, 1, 4).rotateY(Math.PI / 4).translate(0, 0.5, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), houses.length);
+  const wins = [];
+  houses.forEach((h, i) => {
+    put(houseIM, i, h.x, 0, h.z, h.ry, h.w, h.h, h.d); houseIM.setColorAt(i, C.setHex(pal[(rnd() * pal.length) | 0]).multiplyScalar(0.55));
+    put(roofIM, i, h.x, h.h, h.z, h.ry, h.w * 1.02, h.rh, h.d * 1.02); roofIM.setColorAt(i, C.setHex(rnd() < 0.5 ? 0x2a2624 : 0x33302c));
+    if (rnd() < 0.38) for (const k of rnd() < 0.4 ? [-1, 1] : [rnd() < 0.5 ? -1 : 1]) {
+      const lx = k * h.w * 0.25, lz = h.d / 2 + 0.06, c = Math.cos(h.ry), s = Math.sin(h.ry);
+      wins.push([h.x + lx * c + lz * s, h.h * 0.5, h.z - lx * s + lz * c, h.ry]);
+    }
+  });
+  houseIM.instanceColor.needsUpdate = true; roofIM.instanceColor.needsUpdate = true; group.add(houseIM, roofIM);
+  const winIM = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.1, 1.3), new THREE.MeshBasicMaterial({ color: 0xffffff }), Math.max(1, wins.length));
+  wins.forEach(([x, y, z, ry], i) => { put(winIM, i, x, y, z, ry, 1, 1, 1); winIM.setColorAt(i, C.setHex(0xffb766).multiplyScalar(0.45 + rnd() * 0.6)); });
+  if (wins.length) winIM.instanceColor.needsUpdate = true; winIM.count = wins.length; group.add(winIM);
+  const trees = [];
+  for (let i = 0; i < 400 && trees.length < 170; i++) {
+    const x = (rnd() - 0.5) * 900, z = (rnd() - 0.5) * 700;
+    if (roads.some(([rx, rz, w, d]) => Math.abs(x - rx) < w / 2 + 6 && Math.abs(z - rz) < d / 2 + 6)) continue;
+    if (houses.some((h) => Math.abs(x - h.x) < 9 && Math.abs(z - h.z) < 9)) continue;
+    trees.push([x, z, 2 + rnd() * 1.8, 8 + rnd() * 7]);
+  }
+  const treeIM = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 7).translate(0, 0.5, 0), new THREE.MeshStandardMaterial({ color: 0x0c1a12, roughness: 1 }), trees.length);
+  trees.forEach(([x, z, r, h], i) => put(treeIM, i, x, 0, z, rnd() * 6, r, h, r)); group.add(treeIM);
+  // streetlights
+  const lamps = [];
+  for (let x = -230, k = 0; x <= 230; x += 34, k++) lamps.push([x, (k % 2 ? 1 : -1) * 8]);
+  for (const cx of crossX) for (let z = -120; z <= 120; z += 40) if (Math.abs(z) > 20) lamps.push([cx + 7, z]);
+  let mi = 0; lamps.forEach(([x, z], i) => { if (Math.abs(x - 60) + Math.abs(z + 8) < Math.abs(lamps[mi][0] - 60) + Math.abs(lamps[mi][1] + 8)) mi = i; });
+  const poleIM = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.12, 0.18, 7, 6).translate(0, 3.5, 0), new THREE.MeshStandardMaterial({ color: 0x2a2d30, roughness: 0.7, metalness: 0.5 }), lamps.length);
+  lamps.forEach(([x, z], i) => put(poleIM, i, x, 0, z, 0, 1, 1, 1)); group.add(poleIM);
+  const glowT = glowTexture('rgba(255,220,170,1)', 'rgba(255,170,90,0.35)');
+  const lp = new Float32Array((lamps.length - 1) * 3); let j = 0;
+  lamps.forEach(([x, z], i) => { if (i === mi) return; lp[j++] = x; lp[j++] = 7.1; lp[j++] = z; });
+  const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+  const glows = new THREE.Points(lg, new THREE.PointsMaterial({ map: glowT, size: 7, sizeAttenuation: true, color: 0xffb060, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  glows.frustumCulled = false; group.add(glows);
+  const poolT = glowTexture('rgba(255,255,255,0.9)', 'rgba(255,255,255,0.4)');
+  const poolMat = new THREE.MeshBasicMaterial({ map: poolT, color: 0xff9a48, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false });
+  const poolIM = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), poolMat, lamps.length - 1);
+  j = 0; lamps.forEach(([x, z], i) => { if (i !== mi) put(poolIM, j++, x, 0.12, z, 0, 16, 1, 16); }); group.add(poolIM);
+  // the one lamp that blinks
+  const morseGround = new THREE.Vector3(lamps[mi][0], 0, lamps[mi][1]), morsePos = morseGround.clone().setY(7.1);
+  const mSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowT, color: 0xffb060, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  mSprite.position.copy(morsePos); mSprite.scale.setScalar(7); group.add(mSprite);
+  const mPool = new THREE.Mesh(new THREE.PlaneGeometry(16, 16).rotateX(-Math.PI / 2), poolMat.clone()); mPool.position.copy(morseGround).setY(0.13); group.add(mPool);
+  const mLight = new THREE.PointLight(0xffa850, 30, 40, 1.4); mLight.position.copy(morsePos).setY(6.6); group.add(mLight);
+  // church
+  const church = new THREE.Group(); church.position.set(-245, 0, 48); church.rotation.y = Math.PI; group.add(church);
+  const stone = new THREE.MeshStandardMaterial({ color: 0x8a8781, roughness: 0.95 }), slate = new THREE.MeshStandardMaterial({ color: 0x23242a, roughness: 0.8 });
+  const cAdd = (geo, m, x, y, z) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); church.add(o); return o; };
+  cAdd(new THREE.BoxGeometry(13, 10, 26), stone, 0, 5, 0);
+  cAdd(new THREE.CylinderGeometry(1, 1, 1, 3).rotateX(-Math.PI / 2).scale(7.6, 6, 26.4), slate, 0, 13, 0);
+  cAdd(new THREE.BoxGeometry(5.5, 18, 5.5), stone, 0, 9, 15);
+  cAdd(new THREE.ConeGeometry(4, 13, 4).rotateY(Math.PI / 4), slate, 0, 24.5, 15);
+  cAdd(new THREE.BoxGeometry(0.4, 3, 0.4), slate, 0, 32.5, 15); cAdd(new THREE.BoxGeometry(1.8, 0.4, 0.4), slate, 0, 33.3, 15);
+  cAdd(new THREE.CircleGeometry(1.2, 20), new THREE.MeshBasicMaterial({ color: 0x8a5a2a }), 0, 13, 17.8);
+  // gas station
+  const gas = new THREE.Group(); gas.position.copy(GAS); group.add(gas);
+  const gAdd = (geo, m, x, y, z) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); gas.add(o); return o; };
+  gAdd(new THREE.BoxGeometry(16, 0.9, 10), new THREE.MeshStandardMaterial({ color: 0xb9bcc0, roughness: 0.6 }), 0, 5.3, 0);
+  gAdd(new THREE.PlaneGeometry(14, 8).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xd8f0ff }), 0, 4.8, 0);
+  for (const [x, z] of [[-6, -3.5], [6, -3.5], [-6, 3.5], [6, 3.5]]) gAdd(new THREE.CylinderGeometry(0.2, 0.2, 5, 6), stone, x, 2.5, z);
+  for (const x of [-3, 3]) gAdd(new THREE.BoxGeometry(0.8, 1.6, 0.5), new THREE.MeshStandardMaterial({ color: 0x8a1c1c, roughness: 0.6 }), x, 0.8, 0);
+  const gPool = new THREE.Mesh(new THREE.PlaneGeometry(26, 20).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: poolT, color: 0x9fd8ff, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false }));
+  gPool.position.y = 0.14; gas.add(gPool);
+  // hill + radio tower
+  const hill = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 20), new THREE.MeshStandardMaterial({ color: 0x0f140e, roughness: 1 }));
+  hill.scale.set(190, 55, 190); hill.position.set(300, -8, -330); group.add(hill);
+  const towerBase = new THREE.Vector3(300, 46, -330), towerTop = towerBase.clone().setY(46 + 80);
+  const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 5, 80, 4, 16, true), new THREE.MeshBasicMaterial({ color: 0x3a4048, wireframe: true }));
+  tower.position.copy(towerBase).setY(46 + 40); group.add(tower);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.7, 80, 6), new THREE.MeshStandardMaterial({ color: 0x2a2e33, roughness: 0.6, metalness: 0.6 }));
+  mast.position.copy(tower.position); group.add(mast);
+  const shack = new THREE.Mesh(new THREE.BoxGeometry(6, 3.2, 4.5), stone); shack.position.copy(towerBase).add(new THREE.Vector3(7, 1.2, 4)); group.add(shack);
+  const red = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture('rgba(255,60,40,1)', 'rgba(255,30,20,0.4)'), color: 0xff3020, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  red.position.copy(towerTop).y += 1; red.scale.setScalar(10); group.add(red);
+  let t = 0, morse = 1;
+  return {
+    group, morsePos, morseGround, towerBase, towerTop,
+    setMorse(v) { morse = v; mSprite.material.opacity = v; mPool.material.opacity = 0.45 * v; mLight.intensity = 30 * v; mSprite.visible = v > 0.01; },
+    update(dt) { t += dt; red.material.opacity = (t % 2.0) < 0.6 ? 1 : 0.05; },
+  };
+}

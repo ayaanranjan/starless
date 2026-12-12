@@ -135,10 +135,18 @@ export function createFX(ctx) {
       try {
         tmpColor.set(hex);
         flashEl.style.background = '#' + tmpColor.getHexString();
-      } catch (e) { flashEl.style.background = '#ffffff'; }
+      } catch (e) { flashEl.style.background = '#ffffff'; tmpColor.set(0xffffff); }
       flashA = Math.min(1, Math.max(0, +intensity || 0));
+      let d = Math.max(0.03, +dur || 0.35);
+      // Reduce flashing (photosensitivity setting): bright flashes are capped and stretched into a slow, dim fade.
+      // Dark "flashes" (fade-to-black hits) are not light flashes and are left alone.
+      const lum = 0.2126 * tmpColor.r + 0.7152 * tmpColor.g + 0.0722 * tmpColor.b;
+      if (ctx && ctx.settings && ctx.settings.reduceFlashing && lum > 0.08) {
+        flashA = Math.min(flashA, 0.22);
+        d = Math.max(d * 2, 0.7);
+      }
       flashStart = flashA;
-      flashDur = Math.max(0.03, +dur || 0.35);
+      flashDur = d;
       flashT = 0;
       flashEl.style.opacity = String(flashA);
       lastFlashOpacity = flashA;

@@ -1,28 +1,30 @@
 // STARLESS — main.js (GAME): boot, game flow, ctx, net sync, down/revive, save. The glue.
 // Every other module is loaded with dynamic import() so one broken file shows an error instead of a dead page.
 import * as THREE from 'three';
-import { CONFIG } from './config.js';
+import { CONFIG, chapterAt } from './config.js';
 import { Interactables } from './engine/interact.js';
 import * as store from './engine/save.js';
 
 // ------------------------------------------------------------------ params / constants
 const params = new URLSearchParams(location.search);
-const NUM_LEVELS = (CONFIG.levels && CONFIG.levels.length) || 3;
+const CHAPTERS = (Array.isArray(CONFIG.chapters) && CONFIG.chapters.length) ? CONFIG.chapters : [{ id: 'l1', name: '', cutAfter: 'ending' }];
+const NUM_LEVELS = CHAPTERS.length;
 const PARAM_LEVEL = (() => {
   const n = parseInt(params.get('level'), 10);
   return Number.isFinite(n) && n >= 1 && n <= NUM_LEVELS ? n - 1 : -1;
 })();
 const NOCUT = params.has('nocut');
 const TEST_MODE = params.has('test'); // automation: drag-look, never request pointer lock, never auto-pause on unlock
-const LEVEL_TITLES = ['CHAPTER I', 'CHAPTER II', 'CHAPTER III'];
-const LEVEL_SUBTITLES = ['THE DROWNING WORLD', 'THE HOLLOW ARK', 'THE DARK BETWEEN'];
+const AUTOPLAY = params.has('autoplay');
 const CUT_MAX_MS = 6 * 60 * 1000;
 const PLAYER_HZ = (CONFIG.netRates && CONFIG.netRates.player) || 15;
 const LEVEL_HZ = (CONFIG.netRates && CONFIG.netRates.level) || 10;
 
 // ------------------------------------------------------------------ module handles (filled at boot)
 let createRenderer = null, input = null, World = null, LocalPlayer = null, RemotePlayer = null;
-let createFX = null, audio = null, Net = null, ui = null;
+let createFX = null, audio = null, Net = null, ui = null, createScares = null;
+let scares = null;   // engine/scares.js instance (ctx.scare / strobe / addTrigger)
+let autoplay = null; // dev/autoplay.js instance (?autoplay only)
 
 // ------------------------------------------------------------------ error reporting
 const errorCounts = new Map();
@@ -422,7 +424,7 @@ function onPeerJoin(id, name) {
   notify(entry.callsign + ' joined the crew', 3);
   safe('audio', () => audio.play('beep', { volume: 0.6 }));
   // Late join: drop them straight into the current chapter.
-  if (state === 'playing' || state === 'paused' || state === 'gameover' || state === 'loading' || state === 'cutscene') {
+  if (state === 'playing' || state === 'paused' || state === 'gameover' || state === 'loading' || state === 'cutscene' || state === 'error') {
     if (levelIndex >= 0) {
       const save = lastSave && lastSave.levelIndex === levelIndex ? lastSave.levelSave : null;
       sendTo(id, { t: 'start', levelIndex, seed: levelSeed, save, late: true });
@@ -746,6 +748,7 @@ function teardownWorld() {
     safe('LocalPlayer.dispose', () => lp.dispose && lp.dispose());
   }
   safe('interact.clear', () => interact.clear());
+  safe('scares.reset', () => scares && scares.resetLevel());
   reviveProxies.clear();
   prevDowned.clear();
   safe('world.clear', () => world.clear());
@@ -766,12 +769,14 @@ function getCutscenes() {
   return cutModPromise;
 }
 const levelModCache = {};
+function chapterId(i) { const c = CHAPTERS[i]; return c ? c.id : 'l' + (i + 1); }
+function levelFile(i) { return './levels/level' + String(chapterId(i)).replace(/^l/, '') + '.js'; } // 'l4' -> level4.js
 function importLevel(i) {
-  const n = i + 1;
-  if (!levelModCache[n]) {
-    levelModCache[n] = import('./levels/level' + n + '.js').catch((e) => { delete levelModCache[n]; throw e; });
+  const id = chapterId(i);
+  if (!levelModCache[id]) {
+    levelModCache[id] = import(levelFile(i)).catch((e) => { delete levelModCache[id]; throw e; });
   }
-  return levelModCache[n];
+  return levelModCache[id];
 }
 
 // ------------------------------------------------------------------ cutscenes
@@ -837,10 +842,12 @@ function hostSkipCutscene() {
 }
 
 // ------------------------------------------------------------------ level loading
+// The chapter number shown is the POSITION in CONFIG.chapters (roman), never a level class's static title.
 function levelMeta(L, i) {
+  const c = chapterAt(i);
   return {
-    title: (L && L.title) || LEVEL_TITLES[i] || ('CHAPTER ' + (i + 1)),
-    subtitle: (L && L.subtitle) || LEVEL_SUBTITLES[i] || '',
+    title: c ? c.title : 'CHAPTER ' + (i + 1),
+    subtitle: (c && c.name) || (L && L.subtitle) || '',
   };
 }
 
@@ -870,14 +877,13 @@ async function loadLevel(li, save, seed, my) {
   const meta0 = levelMeta(null, li);
   safe('ui.showLoading', () => ui.showLoading(meta0.title + ' — ' + meta0.subtitle, 0.05));
 
-  let Mod = null;
-  try { Mod = await importLevel(li); } catch (e) { reportError('level' + (li + 1) + '.js', e); }
+  let Mod = null, modErr = null;
+  try { Mod = await importLevel(li); } catch (e) { modErr = e; reportError(levelFile(li).slice(2), e); }
   if (my !== flow) return;
-  const LevelClass = Mod && (Mod.default || Mod['Level' + (li + 1)]);
+  const num = String(chapterId(li)).replace(/^l/, '');
+  const LevelClass = Mod && (Mod.default || Mod['Level' + num]);
   if (typeof LevelClass !== 'function') {
-    safe('ui.showLoading', () => ui.showLoading('SIGNAL LOST — ' + meta0.title + ' failed to load', 0));
-    notify('Chapter ' + (li + 1) + ' failed to load. Returning to menu…', 5);
-    setTimeout(() => { if (my === flow) leaveToMenu(); }, 4500);
+    showChapterError(li, modErr ? errMsg(modErr) : 'The chapter module has no level class.');
     return;
   }
   const meta = levelMeta(LevelClass, li);
@@ -938,7 +944,7 @@ async function loadLevel(li, save, seed, my) {
   levelReady = true;
   store.setUnlocked(li + 1);
   if (ctx.isHost) {
-    if (save == null) store.save({ levelIndex: li, levelSave: null });
+    if (save == null) store.save({ levelIndex: li, levelId: chapterId(li), levelSave: null });
     lastSave = { levelIndex: li, levelSave: save == null ? null : save };
   }
   const queued = pendingEvents;
@@ -951,10 +957,39 @@ async function loadLevel(li, save, seed, my) {
   safe('ui.showScreen', () => ui.showScreen('hud'));
   safe('ui.setDowned', () => ui.setDowned && ui.setDowned(false));
   safe('ui.chapterCard', () => ui.chapterCard && ui.chapterCard(meta.title, meta.subtitle));
-  setAmbience('l' + (li + 1));
+  setAmbience(chapterId(li));
   safeFade(false, 1.2);
   netT.p = netT.l = netT.ui = 0;
   lockPointer(true);
+}
+
+// A chapter module that is missing / broken must not brick the game: show an error panel; the host can skip
+// to the next chapter (same path as completing it), retry, or quit. Clients wait for the host.
+function showChapterError(li, msg) {
+  setState('error');
+  levelReady = false;
+  unlockPointer();
+  resetHud();
+  const meta = levelMeta(null, li);
+  const text = meta.title + ' · ' + meta.subtitle + ' failed to load';
+  console.error('[STARLESS] ' + text + ': ' + msg);
+  notify('⚠ ' + text + (ctx.isHost ? ' — you can skip to the next chapter.' : ' — waiting for the host.'), 8);
+  safeFade(false, 0.4);
+  if (typeof ui.showChapterError === 'function') {
+    safe('ui.showChapterError', () => ui.showChapterError({
+      title: meta.title, subtitle: meta.subtitle, message: cleanText(msg, 220), isHost: !!ctx.isHost, canSkip: !!ctx.isHost,
+      isLast: li >= NUM_LEVELS - 1,
+    }));
+  } else {
+    safe('ui.showLoading', () => ui.showLoading('SIGNAL LOST — ' + text, 0));
+  }
+}
+function hostSkipChapter() {
+  if (!ctx.isHost || state !== 'error' || levelIndex < 0) return;
+  completing = true;
+  const next = levelIndex + 1;
+  broadcast({ t: 'next', levelIndex: next, seed: levelSeed, save: null });
+  handleNext(next, levelSeed);
 }
 
 function doRetry(li, seed, save) {
@@ -978,7 +1013,7 @@ async function handleNext(next, seed) {
   completing = true;
   store.setUnlocked(Math.min(NUM_LEVELS, next + 1));
   if (ctx.isHost) {
-    if (next < NUM_LEVELS) store.save({ levelIndex: next, levelSave: null });
+    if (next < NUM_LEVELS) store.save({ levelIndex: next, levelId: chapterId(next), levelSave: null });
     else store.clear();
   }
   setState('cutscene');
@@ -986,7 +1021,7 @@ async function handleNext(next, seed) {
   resetHud();
   await safeFade(true, 1.0);
   if (my !== flow) return;
-  const cut = CONFIG.cutsceneAfter ? CONFIG.cutsceneAfter[prev] : null;
+  const cut = CHAPTERS[prev] ? CHAPTERS[prev].cutAfter : null;
   if (cut && !NOCUT) {
     await playCut(cut, my);
     if (my !== flow) return;
@@ -1305,6 +1340,12 @@ function onAction(action, payload) {
       break;
     case 'leave': leaveToMenu(); break;
     case 'resume': resumeGame(); break;
+    case 'skipChapter': case 'skip_chapter':
+      if (state === 'error') { if (ctx.isHost) hostSkipChapter(); else notify('Only the host can skip a chapter.', 3); }
+      break;
+    case 'retryChapter':
+      if (state === 'error') { if (ctx.isHost) hostRetry(); else notify('Waiting for the host…', 3); }
+      break;
     case 'retry':
       if (state !== 'gameover') break;
       if (ctx.isHost) hostRetry(); else notify('Waiting for the host to try again…', 3);
@@ -1388,17 +1429,32 @@ function gameUpdate(dt) {
   try { interact.update(dt); } catch (e) { reportError('interact.update', e); }
   runUpdates(dt);
   try { checkDowned(dt); } catch (e) { reportError('downed check', e); }
+  if (autoplay) { try { autoplay.update(dt); } catch (e) { reportError('autoplay', e); } }
 }
 
 let lastT = performance.now();
+let lastStepAt = 0;
 function frame(now) {
   requestAnimationFrame(frame);
+  step(now, true);
+}
+// ?autoplay in headless Chrome (--virtual-time-budget): rAF barely fires under virtual time, so a timer drives the
+// simulation whenever rAF has gone quiet (rendering only every 4th timer step to save wall time).
+let timerSteps = 0;
+function timerDrive() {
+  setTimeout(timerDrive, 16);
+  const now = performance.now();
+  if (now - lastStepAt < 60) return;
+  step(now, (++timerSteps % 4) === 0);
+}
+function step(now, render) {
+  lastStepAt = now;
   let dt = (now - lastT) / 1000;
   lastT = now;
   if (!(dt > 0)) dt = 0;
   if (dt > 0.05) dt = 0.05;
   try { tick(dt, now); } catch (e) { reportError('frame', e); }
-  try { R.render(dt); } catch (e) { reportError('render', e); }
+  if (render) { try { R.render(dt); } catch (e) { reportError('render', e); } }
   try { input.endFrame && input.endFrame(); } catch (e) { /* ignore */ }
 }
 
@@ -1421,6 +1477,7 @@ function tick(dt, now) {
     if (levelReady) netTick(dt);
     if (levelReady) uiTick(dt);
   }
+  if (!frozen && scares) { try { scares.update(dt); } catch (e) { reportError('scares.update', e); } }
   if (!frozen) {
     try { fx.update && fx.update(dt); } catch (e) { reportError('fx.update', e); }
     try { fx.applyCamera && fx.applyCamera(camera); } catch (e) { reportError('fx.applyCamera', e); }
@@ -1445,9 +1502,9 @@ async function imp(path) {
 }
 
 async function boot() {
-  const [rM, iM, wM, pM, fM, aM, nM, uM] = await Promise.all([
+  const [rM, iM, wM, pM, fM, aM, nM, uM, sM] = await Promise.all([
     imp('./engine/renderer.js'), imp('./engine/input.js'), imp('./engine/world.js'), imp('./engine/player.js'),
-    imp('./engine/fx.js'), imp('./audio/audio.js'), imp('./net/net.js'), imp('./ui/ui.js'),
+    imp('./engine/fx.js'), imp('./audio/audio.js'), imp('./net/net.js'), imp('./ui/ui.js'), imp('./engine/scares.js'),
   ]);
   const fatal = [];
   const need = (m, file, key) => {
@@ -1471,6 +1528,8 @@ async function boot() {
   if (nM.err || !(nM.mod.Net || nM.mod.default)) { soft.push('net.js'); if (nM.err) console.error(nM.err); Net = null; }
   else Net = nM.mod.Net || nM.mod.default;
   if (!RemotePlayer) soft.push('RemotePlayer');
+  if (sM.err || !(sM.mod.createScares || sM.mod.default)) { soft.push('scares.js'); if (sM.err) console.error(sM.err); createScares = null; }
+  else createScares = sM.mod.createScares || sM.mod.default;
 
   // UI first (settings decide quality)
   try { ui.init(document.getElementById('ui')); } catch (e) { bootFail('ui.init: ' + errMsg(e)); console.error(e); return; }
@@ -1573,6 +1632,15 @@ async function boot() {
   if (!fx) fx = makeStub({});
   ctx.fx = fx;
 
+  // v2 horror core: LOCAL-only jump scares, strobes, proximity triggers, ambient scare director.
+  try { scares = createScares ? createScares(ctx) : null; } catch (e) { console.error(e); soft.push('scares (createScares threw)'); scares = null; }
+  if (!ctx.scareDirector) ctx.scareDirector = { enabled: true, minGap: 90, maxGap: 200 };
+  ctx.scare = (kind, opts) => (scares ? scares.scare(kind, opts) : false);
+  ctx.strobe = (opts) => { if (scares) scares.strobe(opts); };
+  ctx.addTrigger = (def) => (scares ? scares.addTrigger(def) : noop);
+  ctx.chapters = CHAPTERS;
+  ctx.scares = scares; // debug / cutscenes: scares.active, scares.strobing
+
   try { input.init(R.renderer.domElement); } catch (e) { bootFail('input.init: ' + errMsg(e)); console.error(e); return; }
 
   // Snapshot what the engine itself put in the scene so level teardown never removes it.
@@ -1628,12 +1696,25 @@ async function boot() {
 
   // ---- go
   requestAnimationFrame((t) => { lastT = t; frame(t); });
+  if (AUTOPLAY) setTimeout(timerDrive, 100);
   const bootEl = document.getElementById('boot');
   if (bootEl) { bootEl.classList.add('gone'); setTimeout(() => { bootEl.style.display = 'none'; }, 900); } // fade, then remove (transitions can stall in background tabs)
 
   // Warm the module cache in the background.
   getCutscenes();
   importLevel(PARAM_LEVEL >= 0 ? PARAM_LEVEL : 0).catch(() => {});
+
+  if (AUTOPLAY) {
+    import('./dev/autoplay.js').then((m) => {
+      const start = m.startAutoplay || m.default;
+      autoplay = typeof start === 'function' ? start(ctx, { all: params.get('autoplay') === 'all' }) : null;
+    }).catch((e) => reportError('dev/autoplay.js', e));
+  }
+
+  // Photosensitivity warning at every boot (skipped with ?test).
+  if (!TEST_MODE && typeof ui.showWarning === 'function') {
+    try { await ui.showWarning(); } catch (e) { reportError('ui.showWarning', e); }
+  }
 
   const inviteCode = cleanText(params.get('join') || '', 12).toUpperCase();
   if (PARAM_LEVEL >= 0) {

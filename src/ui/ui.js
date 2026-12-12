@@ -1,12 +1,14 @@
 // STARLESS — UI overlay (owner: UI). DOM overlay inside #ui. Contract: ARCHITECTURE.md § UI.
 // All peer-provided strings (names, chat, codes) are rendered with textContent only.
-import { CONFIG } from '../config.js';
+import { CONFIG, roman } from '../config.js';
 
 const C = CONFIG || {};
 const CALLSIGNS = C.callsigns || ['VEGA', 'ORION', 'LYRA', 'ATLAS'];
 const COLORS = C.colorsCss || ['#4fd1ff', '#ffb347', '#b48cff', '#7dff9a'];
 const MAXP = C.maxPlayers || 4;
-const CHAPTERS = ['I · THE DROWNING WORLD', 'II · THE HOLLOW ARK', 'III · THE DARK BETWEEN'];
+// "IV · THE LONG NIGHT" by position in CONFIG.chapters (the single source of truth for chapter order).
+const CHAPTERS = (Array.isArray(C.chapters) && C.chapters.length ? C.chapters : [{ name: 'THE DROWNING WORLD' }])
+  .map((c, i) => roman(i + 1) + ' · ' + String(c.name || ''));
 const FLAVOR = [
   'Recalibrating oxygen scrubbers…',
   'Do not answer the clicking.',
@@ -21,7 +23,7 @@ const FLAVOR = [
   'Distance to Earth: unknown.',
   'Something is listening on this frequency.',
 ];
-const SCREENS = ['menu', 'lobby', 'join', 'settings', 'loading', 'hud', 'pause', 'gameover', 'credits', 'none'];
+const SCREENS = ['menu', 'lobby', 'join', 'settings', 'loading', 'hud', 'pause', 'gameover', 'credits', 'warning', 'chaptererror', 'chapterselect', 'none'];
 const SETTINGS_KEY = 'starless.settings';
 
 // ---- audio (dynamic import so a broken/missing audio module never breaks the UI) ----
@@ -65,6 +67,7 @@ function sanitize(s) {
     volume: clamp(num(s.volume, 0.8), 0, 1),
     sensitivity: clamp(num(s.sensitivity, 1), 0.3, 3),
     quality: s.quality === 'low' ? 'low' : 'high',
+    reduceFlashing: !!s.reduceFlashing,
   };
 }
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* private mode */ } }
@@ -72,7 +75,7 @@ function loadSettings() {
   if (settings) return settings;
   let s = {};
   try { s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { s = {}; }
-  settings = sanitize({ name: randomName(), volume: 0.8, sensitivity: 1, quality: 'high', ...s });
+  settings = sanitize({ name: randomName(), volume: 0.8, sensitivity: 1, quality: 'high', reduceFlashing: false, ...s });
   saveSettings();
   return settings;
 }
@@ -245,6 +248,7 @@ function buildMenu() {
   const nav = E.mNav = h('nav', 'sl-menu-nav', null, m);
   E.mContinue = menuItem(nav, 'CONTINUE', () => emit('continue'));
   menuItem(nav, 'NEW GAME (SOLO)', () => emit('solo'));
+  E.mChapters = menuItem(nav, 'CHAPTER SELECT', () => showScreen('chapterselect'));
   menuItem(nav, 'HOST CO-OP', () => emit('host'));
   menuItem(nav, 'JOIN CO-OP', () => showScreen('join'));
   menuItem(nav, 'SETTINGS', () => showScreen('settings'));
@@ -449,6 +453,11 @@ function buildSettings() {
   const seg = h('div', 'sl-seg', null, f4);
   E.sHigh = button('HIGH', () => { updateSettings({ quality: 'high' }); syncSettingsUI(); }, 'small', seg);
   E.sLow = button('LOW', () => { updateSettings({ quality: 'low' }); syncSettingsUI(); }, 'small', seg);
+  const f5 = field(p, 'REDUCE FLASHING');
+  const seg2 = h('div', 'sl-seg', null, f5);
+  E.sFlashOff = button('OFF', () => { updateSettings({ reduceFlashing: false }); syncSettingsUI(); }, 'small', seg2);
+  E.sFlashOn = button('ON', () => { updateSettings({ reduceFlashing: true }); syncSettingsUI(); }, 'small', seg2);
+  h('div', 'sl-hint', 'Strobes become one slow, dim pulse and bright flashes are softened.', p);
   const row = h('div', 'sl-row', null, p);
   button('BACK', () => {
     commitName(E.sName.value);
@@ -469,6 +478,101 @@ function syncSettingsUI() {
   E.sSensV.textContent = s.sensitivity.toFixed(2) + '×';
   E.sHigh.classList.toggle('sel', s.quality === 'high');
   E.sLow.classList.toggle('sel', s.quality === 'low');
+  E.sFlashOn.classList.toggle('sel', !!s.reduceFlashing);
+  E.sFlashOff.classList.toggle('sel', !s.reduceFlashing);
+  if (E.wFlash) {
+    setLabel(E.wFlash, 'REDUCE FLASHING: ' + (s.reduceFlashing ? 'ON' : 'OFF'));
+    E.wFlash.classList.toggle('sel', !!s.reduceFlashing);
+    E.wFlash.setAttribute('aria-pressed', s.reduceFlashing ? 'true' : 'false');
+  }
+}
+
+// ---- photosensitivity warning (every boot, before the menu) ----
+let warnResolve = null;
+function buildWarning() {
+  const s = screen('warning');
+  const p = h('div', 'sl-panel sl-warn-p', null, s);
+  h('div', 'sl-kicker warn', '// HEALTH WARNING', p);
+  h('h2', 'sl-h', 'PHOTOSENSITIVITY WARNING', p);
+  const t = h('div', 'sl-warn-t', null, p);
+  h('p', 'strong', 'This game contains rapidly flashing lights and strobe effects that may trigger seizures for people with photosensitive epilepsy.', t);
+  h('p', null, 'It also contains sudden full-screen jump scares, flickering lights and loud sounds. Some people who have never had a seizure ' +
+    'or epilepsy may still have an undiagnosed condition that can cause seizures when exposed to flashing lights or light patterns.', t);
+  h('p', 'strong', 'Stop playing immediately and consult a doctor if you feel dizzy or lightheaded, or notice altered vision, eye or face ' +
+    'twitching, jerking or shaking of arms or legs, disorientation, confusion, or loss of awareness.', t);
+  h('p', 'dim', 'Play in a well-lit room, sit back from the screen, and take breaks. "Reduce flashing" replaces strobes with a single slow, ' +
+    'dim pulse and softens bright flashes — you can change it any time in Settings.', t);
+  const row = h('div', 'sl-row', null, p);
+  E.wFlash = button('REDUCE FLASHING: OFF', () => { updateSettings({ reduceFlashing: !loadSettings().reduceFlashing }); syncSettingsUI(); }, 'small sl-warn-flash', row);
+  E.wGo = button('CONTINUE', () => finishWarning(), 'primary', row);
+  h('div', 'sl-hint', 'Press ENTER or click CONTINUE', p);
+  window.addEventListener('keydown', (e) => {
+    if (current !== 'warning' || e.repeat) return;
+    if (e.key === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); e.stopPropagation(); finishWarning(); }
+  }, true);
+}
+function finishWarning() {
+  if (current !== 'warning') return;
+  showScreen('none');
+  const r = warnResolve;
+  warnResolve = null;
+  if (r) r();
+}
+function showWarning() {
+  ensure();
+  syncSettingsUI();
+  showScreen('warning');
+  setTimeout(() => { try { if (current === 'warning') E.wGo.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }, 60);
+  return new Promise((resolve) => { warnResolve = resolve; });
+}
+
+// ---- solo chapter select (unlocked chapters only) ----
+let chapSelKey = '';
+function buildChapterSelect() {
+  const s = screen('chapterselect', 'crt');
+  const p = h('div', 'sl-panel', null, s);
+  h('div', 'sl-kicker', '// SOLO', p);
+  h('h2', 'sl-h', 'CHAPTER SELECT', p);
+  E.csList = h('div', 'sl-chapters', null, p);
+  const row = h('div', 'sl-row', null, p);
+  button('BACK', () => showScreen('menu'), 'ghost', row);
+}
+function renderChapterSelect(unlocked) {
+  const n = clamp(Math.floor(num(unlocked, 1)), 1, CHAPTERS.length);
+  if (chapSelKey === String(n)) return;
+  chapSelKey = String(n);
+  E.csList.textContent = '';
+  CHAPTERS.forEach((label, i) => {
+    const b = button(i < n ? 'CHAPTER ' + label : 'CHAPTER ' + roman(i + 1) + ' · ▒▒▒▒▒▒', () => emit('solo', { levelIndex: i }), 'small sl-chap', E.csList);
+    b.disabled = i >= n;
+  });
+}
+
+// ---- chapter failed to load (host may skip to the next chapter) ----
+function buildChapterError() {
+  const s = screen('chaptererror', 'crt');
+  const p = h('div', 'sl-panel', null, s);
+  h('div', 'sl-kicker warn', '// SIGNAL LOST', p);
+  E.ceTitle = h('h2', 'sl-h', '', p);
+  E.ceMsg = h('div', 'sl-warn-t', '', p);
+  const row = h('div', 'sl-row', null, p);
+  E.ceSkip = button('SKIP TO NEXT CHAPTER', () => emit('skipChapter'), 'primary', row);
+  E.ceRetry = button('RETRY', () => emit('retryChapter'), 'small', row);
+  E.ceWait = h('div', 'sl-lwait inline', 'Waiting for the host…', row);
+  button('QUIT TO MENU', () => emit('quit'), 'ghost', row);
+}
+function showChapterError(d) {
+  ensure();
+  d = d || {};
+  E.ceTitle.textContent = [d.title, d.subtitle].filter(Boolean).join(' · ') || 'CHAPTER';
+  const m = d.message ? String(d.message).trim() : '';
+  E.ceMsg.textContent = 'This chapter failed to load' + (m ? ': ' + m + (/[.!?]$/.test(m) ? '' : '.') : '.') +
+    (d.isHost ? ' You can skip ahead and keep playing.' : ' The host can skip ahead.');
+  E.ceSkip.style.display = d.canSkip || d.isHost ? '' : 'none';
+  E.ceRetry.style.display = d.isHost ? '' : 'none';
+  E.ceWait.style.display = d.isHost ? 'none' : '';
+  setLabel(E.ceSkip, d.isLast ? 'SKIP TO THE ENDING' : 'SKIP TO NEXT CHAPTER');
+  showScreen('chaptererror', d);
 }
 
 function buildLoading() {
@@ -778,6 +882,7 @@ function showScreen(name, data) {
       case 'menu':
         if (prev !== 'menu') resetSession();
         E.mContinue.style.display = d && (d.hasSave || d.canContinue) ? '' : 'none';
+        E.mChapters.style.display = d && num(d.unlocked, 1) > 1 ? '' : 'none';
         renumber(E.mNav);
         break;
       case 'join':
@@ -792,6 +897,9 @@ function showScreen(name, data) {
         break;
       case 'settings':
         syncSettingsUI();
+        break;
+      case 'chapterselect':
+        renderChapterSelect(screenData.menu && screenData.menu.unlocked);
         break;
       case 'loading':
         if (prev !== 'loading') { startFlavor(); if (data === undefined) applyLoading('LOADING', undefined); }
@@ -918,6 +1026,9 @@ function init(root) {
   buildPause();
   buildGameover();
   buildCredits();
+  buildWarning();
+  buildChapterError();
+  buildChapterSelect();
   E.notes = h('div', 'sl-notes', null, R);
   if (isTouchOnly()) R.classList.add('touchonly');
   loadSettings();
@@ -994,6 +1105,8 @@ export const ui = {
     applyLoading(text, p);
   },
   getSettings() { return { ...loadSettings() }; },
+  showWarning,
+  showChapterError,
   skipHint(on) {
     ensure();
     R.classList.toggle('skiphint', !!on);

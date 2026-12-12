@@ -394,3 +394,22 @@
   .sl-glitch::before, .sl-glitch::after { animation: none; }
   .sl-screen.crt::after { animation: none; }
 }
+
+/* ---------- v2: photosensitivity warning / chapter error / chapter select ---------- */
+.sl-warning { background: #020203; z-index: 35; }
+.sl-warning.on { animation: none; }
+.sl-warn-p { width: min(720px, calc(100vw - 32px)); border-color: rgba(255,179,71,.35); }
+.sl-warn-p::before, .sl-warn-p::after { border-color: var(--amber) !important; }
+.sl-kicker.warn { color: var(--amber); }
+.sl-warn-t { font: 14px/1.6 var(--head); letter-spacing: .02em; color: var(--bone); }
+.sl-warn-t p { margin: 0 0 12px; }
+.sl-warn-t p.strong { font-weight: 600; color: #fff; }
+.sl-warn-t p.dim { color: var(--bone-dim); font-size: 13px; }
+.sl-warn-flash.sel { color: var(--amber); border-color: var(--amber); background-color: rgba(255,179,71,.08); }
+.sl-hint { margin-top: 12px; font: 11px var(--mono); letter-spacing: .2em; color: var(--bone-faint); }
+.sl-chaptererror { background: radial-gradient(ellipse at center, rgba(0,0,0,.55), rgba(0,0,0,.88)); }
+.sl-chapterselect { background: radial-gradient(ellipse at center, rgba(0,0,0,.45), rgba(0,0,0,.8)); }
+.sl-chapters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+.sl-chapters .sl-btn { min-width: 0; font-size: 10.5px; letter-spacing: .2em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-chapters .sl-btn .sl-btn-t { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 640px) { .sl-chapters { grid-template-columns: 1fr; } }

@@ -2,6 +2,8 @@
 // createCreature(type, ctx, opts) -> Creature { object, type, position, yaw, state, hidden, setPatrol, hearNoise, update, getNetState, setNetState, dispose }
 // Net state (hostile types): [x, y, z, yaw, stateIndex, hidden(0|1), attackSeq]  stateIndex -> STATES
 // Watcher: [enraged 0|1]; Leviathan: [] (deterministic from ctx.time).
+// v2: husk (+[poseIdx]), brood, hollow (+[headYaw, angry]) use the hostile layout; heart: [severedMask, nSlams, (id,x,y,z,age)*n]
+//     heart extras: heart.arteries[4] (world anchors), heart.sever(i), heart.slam(pos), heart.severedCount, heart.enraged
 import * as THREE from 'three';
 import { STATES } from './common.js';
 import { Stalker } from './stalker.js';
@@ -9,11 +11,16 @@ import { Crawler } from './crawler.js';
 import { Mimic } from './mimic.js';
 import { Wraith } from './wraith.js';
 import { Leviathan, Watcher } from './colossi.js';
+import { Husk } from './husk.js';
+import { Brood } from './brood.js';
+import { Hollow } from './hollow.js';
+import { Heart } from './heart.js';
 
 export { STATES };
-export const CREATURE_TYPES = ['stalker', 'crawler', 'mimic', 'wraith', 'leviathan', 'watcher'];
+export const CREATURE_TYPES = ['stalker', 'crawler', 'mimic', 'wraith', 'leviathan', 'watcher', 'husk', 'brood', 'hollow', 'heart'];
 
-const CTORS = { stalker: Stalker, crawler: Crawler, mimic: Mimic, wraith: Wraith, leviathan: Leviathan, watcher: Watcher };
+const CTORS = { stalker: Stalker, crawler: Crawler, mimic: Mimic, wraith: Wraith, leviathan: Leviathan, watcher: Watcher,
+  husk: Husk, brood: Brood, hollow: Hollow, heart: Heart };
 
 function toV3(p) {
   if (!p) return undefined;

@@ -61,6 +61,15 @@ export class Interactables {
   has(id) { return this.items.has(String(id)); }
   get(id) { return this.items.get(String(id)) || null; }
 
+  /** All registered interactables (live item objects: { id, prompt, enabled, radius, holdTime, ... }). */
+  list() { return Array.from(this.items.values()); }
+
+  /** World position of an interactable into `out` (Vector3). Returns false if it has none. */
+  positionOf(id, out) {
+    const it = this.items.get(String(id));
+    return it ? this._pos(it, out) : false;
+  }
+
   clear() {
     this.items.clear();
     this._reset();

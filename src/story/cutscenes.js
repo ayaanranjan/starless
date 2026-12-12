@@ -1,7 +1,8 @@
 // src/story/cutscenes.js — STORY. playCutscene(name, ctx) -> { promise, skip() }; buildMenuBackdrop(ctx).
 import * as THREE from 'three';
 import { CONFIG } from '../config.js';
-import { makeStars, makePerihelion, makeHarvester, makeBeam, makeCockpit, makeRocket, makeArk, makeWarpTunnel, makeEye, makeEarth, makeDarkPlanet, makeCloudLayer, glowTexture, sunTexture, makeNebula, makeFlare, makeDust } from './props.js';
+import { makeStars, makePerihelion, makeHarvester, makeBeam, makeCockpit, makeRocket, makeArk, makeWarpTunnel, makeEye, makeEarth, makeDarkPlanet, makeCloudLayer, glowTexture, sunTexture, makeNebula, makeFlare, makeDust,
+  makeFleshTunnel, makeFleshCavern, makeHeart, makeBlackHole, makeRingStation, makeEscapePod, makeAstronaut, makeHollowFigure, makeFleshSky, makeTown } from './props.js';
 
 const CANCEL = Symbol('cutscene-cancel');
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -116,6 +117,20 @@ function createRun(ctx, name) {
       if (radio) { this.sfx('radio', { volume: 0.35 }); try { const h = ctx.audio?.speak?.(Math.max(0.6, secs - 0.8)); if (h && h.stop) sounds.push(h); } catch (e) { /* ignore */ } }
     },
     async say(who, text, secs, radio = true) { if (cancelled) throw CANCEL; this.line(who, text, secs, radio); await this.wait(secs + 0.2); },
+    // v2 horror beats: always through the core APIs (they honor reduce-flashing); safe if scares.js is missing.
+    get rf() { return !!(ctx.settings?.reduceFlashing); },
+    scare(kind, opts = {}) {
+      if (cancelled) return false;
+      let ok = false;
+      try { if (typeof ctx.scare === 'function') ok = !!ctx.scare(kind, Object.assign({ force: true }, opts)); } catch (e) { console.warn('[cutscene scare]', e); }
+      if (typeof ctx.scare !== 'function') { this.sfx('stinger', { volume: 1 }); this.shake(0.6, 0.5); this.glitch(0.8, 0.35); }
+      return ok;
+    },
+    strobe(opts = {}) {
+      if (cancelled) return;
+      try { if (typeof ctx.strobe === 'function') { ctx.strobe(opts); return; } } catch (e) { console.warn('[cutscene strobe]', e); return; }
+      this.flash(opts.color ?? 0xffffff, Math.min(0.45, (opts.intensity ?? 0.7) * 0.6), 0.5);
+    },
     async type(text, cps = 16) {
       for (let i = 1; i <= text.length; i++) {
         overlay.text(text.slice(0, i) + (i < text.length ? '▌' : ''));
@@ -533,7 +548,485 @@ async function ending(run) {
   await run.wait(7.6);
 }
 
-const TIMELINES = { intro, l1_end: l1End, l2_end: l2End, ending };
+// ============================================================ v2 helpers
+function crewColor(ctx, callsign) {
+  try { for (const p of ctx.players?.values?.() || []) if (p?.callsign === callsign && p.color != null) return new THREE.Color(p.color).getHex(); } catch (e) { /* ignore */ }
+  const i = (CONFIG.callsigns || []).indexOf(callsign);
+  return (CONFIG.colors || [])[i] ?? 0x4fd1ff;
+}
+// on-intervals [[start,end]...] for a morse string ('.', '-', ' ' = letter gap)
+function morse(code, unit) {
+  const on = []; let t = 0;
+  for (const ch of code) { if (ch === ' ') { t += unit * 2; continue; } const d = ch === '-' ? unit * 3 : unit; on.push([t, t + d]); t += d + unit; }
+  return { on, total: t };
+}
+function openCut(run) {
+  const { ctx } = run;
+  try { ctx.ui?.fade?.(false, 0.01); } catch (e) { /* ignore */ }
+  run.overlay.veil('#000', 1, 0.001);
+  try { ctx.ui?.letterbox?.(true); } catch (e) { /* ignore */ }
+  try { ctx.audio?.ambience?.('cutscene'); } catch (e) { /* ignore */ }
+}
+function wetSounds(run, secs) { // squelches, drips and a slow wet breath in the dark
+  let k = 0, next = 0.2;
+  const off = run.on((dt) => { k += dt; next -= dt; if (k > secs) { off(); return; }
+    if (next < 0) { const r = Math.random(); run.sfx(r < 0.45 ? 'drip' : r < 0.75 ? 'growl' : 'creak', { volume: 0.25 + Math.random() * 0.35, pitch: 0.35 + Math.random() * 0.4 }); next = 0.35 + Math.random() * 0.9; } });
+  return off;
+}
+
+// ============================================================ T_HIVE — the Harvester swallows the Ark (after II)
+async function tHive(run) {
+  const { ctx, root, camera } = run;
+  const [C1, C2] = crew(ctx);
+  run.space(30000);
+  const ext = new THREE.Group(); root.add(ext);
+  const stars = makeStars({ patchDir: PATCH, count: 6000, dark: 0 }); stars.mat.uniforms.uOpacity.value = 0.75; ext.add(stars.points);
+  ext.add(new THREE.AmbientLight(0x1a2430, 1.3));
+  const key = new THREE.DirectionalLight(0xbfe0ff, 1.6); key.position.set(-0.6, 0.5, 0.7); ext.add(key);
+  const cyan = new THREE.DirectionalLight(0x58f4ff, 0); cyan.position.set(0, 0.3, -1); ext.add(cyan);
+  const ark = makeArk(); ark.group.scale.setScalar(0.14); ext.add(ark.group);
+  const harv = makeHarvester(); harv.group.position.set(0, -10, -720); ext.add(harv.group); harv.group.lookAt(0, -10, 0);
+  harv.setMaw(0); harv.setVeins(0); harv.setUnfold(0.1);
+  const A = ark.group.position, look = new THREE.Vector3(), head = new THREE.Vector3(0, -10, -330);
+  let phase = 0, pT = 0, zB0 = 0, arkLight = 0.8, flick = 0.6, veins = 0, mawT = 0, mawGoal = 0, unfold = 0.1;
+  run.on((dt, t) => {
+    pT += dt; harv.update(dt); stars.update(camera, t);
+    if (phase === 0) A.z = -1.2 * pT;
+    else if (phase === 1) A.z = zB0 + (-170 - zB0) * smooth(pT / 10);
+    else if (phase === 2) A.z = -170 - 260 * smooth(pT / 6.5);
+    ark.group.rotation.z = Math.sin(t * 0.3) * 0.05 + (phase > 0 ? Math.sin(t * 7) * 0.012 : 0);
+    ark.setLights(arkLight * (Math.random() < flick * 0.25 ? 0.15 : 1));
+    mawT += (mawGoal - mawT) * Math.min(1, dt * 0.9); harv.setMaw(mawT);
+    harv.setVeins(veins * (0.8 + 0.2 * Math.sin(t * 5))); cyan.intensity = veins * 1.6;
+    harv.setUnfold(unfold);
+  });
+  openCut(run);
+  await run.wait(0.8);
+  await run.type('WARP EXIT · COORDINATES UNKNOWN', 20);
+  await run.wait(1.0);
+  run.overlay.hideText(0.8);
+  // Shot A — the Ark adrift, lights failing; the hull groans
+  run.fov(50);
+  run.shot((lt) => { camera.position.set(A.x - 95 + lt * 0.8, A.y + 22, A.z + 64 - lt * 0.5); look.copy(A); look.z -= 12; camera.lookAt(look); });
+  run.overlay.veil('#000', 0, 2.0);
+  const hum = run.loop('engine_hum', { volume: 0.25 });
+  await run.wait(1.4);
+  await run.say('HALE', 'Warp drive offline. The Ark is adrift.', 3.2);
+  run.sfx('metal_groan', { volume: 1, pitch: 0.7 }); run.shake(0.3, 2.2); flick = 1.6;
+  await run.say(C1, 'What was that?', 2.0);
+  run.sfx('metal_groan', { volume: 0.9, pitch: 0.55 }); run.shake(0.2, 2);
+  await run.say('HALE', 'Hull stress rising. Something has hold of us. From behind.', 4.0);
+  // Shot B — reveal: the veins ignite, the maw opens
+  zB0 = A.z; phase = 1; pT = 0;
+  run.fov(56);
+  run.shot((lt) => { camera.position.set(A.x + 70 - lt * 1.5, A.y + 55 - lt * 0.8, A.z + 205 - lt * 3); look.copy(A).lerp(head, 0.72); camera.lookAt(look); });
+  await run.wait(0.7);
+  veins = 1.2; run.strobe({ duration: 1.0, hz: 8, color: 0x58f4ff, intensity: 0.5 });
+  run.sfx('stinger', { volume: 1 }); run.sfx('growl', { volume: 1, pitch: 0.35 }); run.shake(0.5, 1.6); run.glitch(0.4, 0.5);
+  hum?.stop?.(0.5); arkLight = 0.35;
+  await run.wait(0.8);
+  mawGoal = 1; unfold = 0.55; veins = 0.9;
+  await run.say(C2, 'It followed us. Through the jump. It followed us!', 3.4);
+  run.sfx('metal_groan', { volume: 1, pitch: 0.45 }); run.shake(0.35, 3);
+  await run.say('HALE', 'The Harvester. Its mouth is open. We cannot break free.', 3.8);
+  // Shot C — wide: the Ark goes in, the petals close behind it
+  phase = 2; pT = 0;
+  run.fov(46);
+  run.shot((lt) => { camera.position.set(-480 + lt * 6, 120 - lt * 2, -150 - lt * 3); look.set(0, -10, -330 - lt * 4); camera.lookAt(look); });
+  run.sfx('static', { volume: 0.4 }); run.shake(0.5, 6.5);
+  run.line('HALE', 'Contact with the inner wall in five seconds.', 3.2);
+  await run.wait(4.0);
+  mawGoal = 0; run.sfx('explosion', { volume: 0.5, pitch: 0.5 }); run.sfx('metal_groan', { volume: 1, pitch: 0.4 }); run.shake(0.9, 2.5); veins = 0.5;
+  await run.wait(2.2);
+  // darkness, wet sounds
+  run.overlay.veil('#000', 1, 0.5);
+  try { ctx.audio?.ambience?.('silence'); } catch (e) { /* ignore */ }
+  await run.wait(0.6);
+  ext.visible = false; run.shot(null);
+  const breath = run.loop('creature_breath', { volume: 0.4 });
+  wetSounds(run, 12);
+  await run.wait(1.4);
+  run.glitch(0.6, 0.8); run.sfx('static', { volume: 0.4 });
+  await run.say('HALE', 'We have been... in— ingested.', 3.4, false);
+  // a dim glimpse of the gullet
+  const tun = makeFleshTunnel({ radius: 7, base: 0x2e1a13, vein: 0x3cf0ff, fog: 0.035, scale: 0.2 }); root.add(tun.mesh);
+  let off = 0;
+  run.on((dt, t) => { off -= dt * 3; tun.update(t, off); tun.mat.uniforms.uPulse.value = 0.25 + 0.25 * Math.sin(t * 1.3); });
+  run.fov(62);
+  run.shot((lt) => { camera.position.set(Math.sin(lt * 0.7) * 0.6, Math.sin(lt * 0.5) * 0.4, 60); camera.lookAt(Math.sin(lt * 0.3) * 2, 0, -100); });
+  run.overlay.veil('#000', 0.3, 2.5);
+  run.sfx('heartbeat', { volume: 0.6, pitch: 0.6 });
+  await run.say(C1, 'Lights. Somebody get a light on.', 2.8, false);
+  let ck = 0; const skitter = run.on((dt) => { ck -= dt; if (ck < 0) { run.sfx('click', { volume: 0.5, pitch: 0.8 + Math.random() * 0.6 }); ck = 0.08 + Math.random() * 0.25; } });
+  await run.wait(1.6);
+  run.overlay.veil('#000', 0.05, 0.15); tun.mat.uniforms.uVein.value.set(0x9ff8ff);
+  await run.wait(0.2);
+  run.scare('lunge', { style: 'brood' }); run.sfx('screech', { volume: 0.9 }); skitter();
+  await run.wait(0.45);
+  run.overlay.veil('#000', 1, 0.05); breath?.stop?.(0.2);
+  await run.wait(1.6);
+}
+
+// ============================================================ T_STATION — expelled, the Maw, TETHYS (after III)
+async function tStation(run) {
+  const { ctx, root, camera } = run;
+  const [C1, C2] = crew(ctx);
+  run.space(30000);
+  const stars = makeStars({ patchDir: PATCH, count: 7000, dark: 0 }); root.add(stars.points);
+  root.add(new THREE.AmbientLight(0x161b24, 0.8));
+  const BH = new THREE.Vector3(2750, -140, -880);
+  const bhL = new THREE.DirectionalLight(0xffb070, 1.8); bhL.position.copy(BH).normalize(); root.add(bhL);
+  const rim = new THREE.DirectionalLight(0x6fd8ff, 0.5); rim.position.set(-1, 0.4, 0.3); root.add(rim);
+  const harv = makeHarvester(); root.add(harv.group); harv.setUnfold(0.12);
+  const bh = makeBlackHole(260); bh.group.position.copy(BH); bh.tilt.rotation.set(0.1, 0, 0.12); root.add(bh.group);
+  const P0 = new THREE.Vector3(106, 4, -40), D = BH.clone().sub(P0).normalize();
+  const UP = new THREE.Vector3(0, 1, 0), SIDE = new THREE.Vector3().crossVectors(D, UP).normalize();
+  const station = makeRingStation(); station.group.position.copy(P0).addScaledVector(D, 1150).add(new THREE.Vector3(0, 45, 40)); root.add(station.group);
+  station.group.lookAt(P0); station.group.rotateY(0.55); station.group.rotateX(0.2);
+  const pod = makeEscapePod(); pod.group.position.copy(P0); root.add(pod.group);
+  const SN = 260, sPos = new Float32Array(SN * 3), sVel = new Float32Array(SN * 3), v = new THREE.Vector3();
+  const S0 = P0.clone().addScaledVector(D, 24);
+  for (let i = 0; i < SN; i++) { sPos[i * 3] = S0.x; sPos[i * 3 + 1] = S0.y; sPos[i * 3 + 2] = S0.z; v.copy(D).add(new THREE.Vector3().randomDirection().multiplyScalar(0.7)).normalize().multiplyScalar(8 + Math.random() * 30); sVel[i * 3] = v.x; sVel[i * 3 + 1] = v.y; sVel[i * 3 + 2] = v.z; }
+  const sGeo = new THREE.BufferGeometry(); sGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+  const spray = new THREE.Points(sGeo, new THREE.PointsMaterial({ map: glowTexture(), size: 2.4, color: 0x6ff0d8, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+  spray.frustumCulled = false; root.add(spray);
+  let podV = 0, sprayT = -1;
+  const PP = pod.group.position, look = new THREE.Vector3();
+  run.on((dt, t) => {
+    harv.update(dt); bh.update(camera, t); station.update(dt); pod.update(dt); stars.update(camera, t);
+    harv.setVeins(0.75 + 0.3 * Math.sin(t * 1.7));
+    if (podV > 0) { PP.addScaledVector(D, podV * dt); pod.group.rotation.x += dt * 0.9; pod.group.rotation.y += dt * 0.4; pod.group.rotation.z += dt * 0.25; }
+    if (sprayT < 0 && podV > 0 && PP.distanceTo(P0) > 22) { sprayT = 0; run.sfx('explosion', { volume: 0.4, pitch: 0.6 }); run.sfx('growl', { volume: 0.8, pitch: 0.4 }); run.shake(0.45, 1.2); }
+    if (sprayT >= 0) {
+      sprayT += dt;
+      for (let i = 0; i < SN * 3; i++) { sPos[i] += sVel[i] * dt; sVel[i] *= 0.995; }
+      sGeo.attributes.position.needsUpdate = true; spray.material.opacity = Math.max(0, 0.9 - sprayT * 0.2);
+    }
+  });
+  openCut(run);
+  // Shot 1 — the flank of the Harvester; the pod is spat out
+  run.fov(52);
+  run.shot((lt) => { camera.position.set(P0.x + 46 + lt * 0.9, P0.y + 13 - lt * 0.3, P0.z + 42 - lt * 0.5); look.copy(P0).addScaledVector(D, Math.min(52, Math.max(18, PP.distanceTo(P0) * 0.7))); camera.lookAt(look); });
+  run.overlay.veil('#000', 0, 2.0);
+  const wet = wetSounds(run, 4);
+  await run.wait(0.8);
+  await run.say('HALE', 'Pod sealed. Venting through the outer membrane.', 3.4);
+  wet();
+  podV = 16;
+  await run.wait(1.9);
+  await run.say(C1, 'We are out! We are out of that thing!', 2.8);
+  await run.wait(0.5);
+  // Shot 2 — chase the tumbling pod toward the black hole
+  run.fov(55);
+  run.shot((lt) => { camera.position.copy(PP).addScaledVector(D, -26 - lt * 0.3).addScaledVector(UP, 7).addScaledVector(SIDE, 6); look.copy(PP).addScaledVector(D, 700).addScaledVector(UP, 25 - lt * 1.5); camera.lookAt(look); });
+  try { ctx.audio?.ambience?.('silence'); } catch (e) { /* ignore */ }
+  const drone = run.loop('wind', { volume: 0.25 });
+  await run.wait(1.0);
+  await run.say('HALE', 'Massive gravitational lensing ahead. That is a black hole.', 4.0);
+  await run.say(C2, 'It is eating the light...', 2.8);
+  await run.say('HALE', 'Time dilation is severe this deep in its well. One hour here... seven years outside.', 5.6);
+  // Shot 3 — telephoto: TETHYS in the glow
+  run.fov(24);
+  run.shot((lt) => { camera.position.copy(PP).addScaledVector(UP, 4).addScaledVector(D, -10).addScaledVector(SIDE, 8); look.copy(station.group.position); look.y += Math.sin(lt * 0.6) * 2; camera.lookAt(look); });
+  await run.wait(0.6);
+  run.sfx('static', { volume: 0.6 }); run.glitch(0.3, 0.4);
+  await run.wait(0.6);
+  await run.say('KESTREL LOG', 'Tethys Station, Kestrel expedition. Day... I stopped counting. If you board, never take your eyes off them.', 6.8);
+  run.sfx('static', { volume: 0.7 }); run.glitch(0.5, 0.3);
+  await run.say('HALE', 'That log is dated 2064. It has been repeating ever since.', 4.0);
+  station.setEmergency(1); run.sfx('alarm', { volume: 0.7 }); run.strobe({ duration: 1.2, hz: 6, color: 0xff2a1a, intensity: 0.5 });
+  await run.wait(1.0);
+  await run.say(C1, '...The station just woke up.', 2.6);
+  await run.wait(0.4);
+  run.scare('lunge', { style: 'husk' });
+  await run.wait(0.5);
+  run.overlay.veil('#000', 1, 0.05); drone?.stop?.(0.3);
+  await run.wait(1.0);
+  await run.type('TETHYS STATION · ORBITING THE MAW', 24);
+  await run.wait(1.2);
+  run.overlay.hideText(0.6);
+  await run.wait(0.6);
+}
+
+// ============================================================ T_MIRROR — out of the wormhole: the Perihelion, intact (after V)
+async function tMirror(run) {
+  const { ctx, root, scene, camera } = run;
+  const crewList = crew(ctx); const [C1, C2] = crewList;
+  run.space(20000);
+  const tunnel = makeWarpTunnel(); tunnel.mesh.position.z = -320; tunnel.mat.uniforms.uColor.value.set(0x9a6bff); root.add(tunnel.mesh);
+  let wT = 0;
+  const wf = run.on((dt) => { wT += dt; tunnel.update(wT); tunnel.mat.uniforms.uSpeed.value = Math.max(1, 5 - wT); camera.up.set(Math.sin(wT * 0.4), Math.cos(wT * 0.4), 0); });
+  openCut(run);
+  run.fov(80);
+  run.shot((lt) => { camera.position.set(Math.sin(lt * 3) * 0.3, Math.cos(lt * 2.3) * 0.3, 0); camera.lookAt(0, 0, -100); });
+  run.overlay.veil('#000', 0, 0.5);
+  run.sfx('warp', { volume: 1 }); run.shake(0.4, 3.5); run.glitch(0.5, 0.6);
+  run.line('HALE', 'Wormhole transit. Brace.', 2.4);
+  await run.wait(2.8);
+  run.overlay.veil('#ffffff', 1, run.rf ? 1.2 : 0.5);
+  await run.wait(run.rf ? 1.3 : 0.6);
+  wf(); camera.up.set(0, 1, 0); root.remove(tunnel.mesh); tunnel.mesh.geometry.dispose(); tunnel.mat.dispose();
+  try { ctx.audio?.ambience?.('silence'); } catch (e) { /* ignore */ }
+  // the void beyond
+  scene.background = new THREE.Color(0x05020a);
+  const neb = makeNebula({ colorA: 0x2a1048, colorB: 0x100828, colorC: 0x301050, intensity: 0.5, voidDir: new THREE.Vector3(0, -0.01, -1), voidAngle: 0.22 }); root.add(neb.mesh);
+  const stars = makeStars({ patchDir: PATCH, count: 4000, dark: 0 }); stars.mat.uniforms.uOpacity.value = 0.45; root.add(stars.points);
+  const dust = makeDust({ count: 220, color: 0xa07cff, opacity: 0.4 }); root.add(dust.points);
+  root.add(new THREE.AmbientLight(0x1a1428, 0.9));
+  const key = new THREE.DirectionalLight(0xd8e4ff, 1.3); key.position.set(1, 0.6, 0.5); root.add(key);
+  const rimL = new THREE.DirectionalLight(0xa07cff, 0.9); rimL.position.set(-0.6, 0.2, -1); root.add(rimL);
+  const ship = makePerihelion(); ship.group.position.set(0, -6, -320); ship.group.rotation.y = 0.9; root.add(ship.group); ship.setPower(1);
+  const astro = makeAstronaut(crewColor(ctx, C1)); astro.group.position.set(3.4, 0.6, -30.5); astro.group.rotation.set(0.1, -Math.PI / 2, 0.15); ship.group.add(astro.group);
+  const look = new THREE.Vector3();
+  let turn = 0;
+  run.on((dt, t) => {
+    ship.update(dt); neb.update(camera); stars.update(camera, t); dust.update(camera, t);
+    astro.arms[0].rotation.z = -0.2 + Math.sin(t * 0.5) * 0.08; astro.arms[1].rotation.z = 0.2 - Math.sin(t * 0.6) * 0.08;
+    // the head turns first, much too far (looking back over its shoulder), then the body comes around under it
+    const hT = smooth(Math.min(1, turn / 0.45)), bT = smooth((turn - 0.45) / 0.55);
+    astro.group.rotation.y = -Math.PI / 2 + bT * Math.PI;
+    astro.head.rotation.y = 2.9 * hT * (1 - bT);
+  });
+  // Shot B — something ahead, running lights
+  run.fov(34);
+  run.shot((lt) => { camera.position.set(lt * 0.4, 0, -lt * 5); look.set(0, -6, -320); camera.lookAt(look); });
+  run.overlay.veil('#ffffff', 0, 3.0);
+  await run.wait(2.6);
+  await run.say('HALE', 'We are through. Hull intact. I do not recognise these stars.', 4.0);
+  await run.say(C1, 'Hale. Contact, dead ahead. Running lights.', 3.2);
+  // Shot C — approach
+  run.fov(50);
+  run.shot((lt) => { ship.group.localToWorld(camera.position.set(-36 + lt * 0.9, 11 - lt * 0.25, 4 - lt * 1.2)); ship.group.localToWorld(look.set(0, 0, -8 - lt * 1.0)); camera.lookAt(look); });
+  const hum = run.loop('engine_hum', { volume: 0.3 });
+  await run.wait(1.2);
+  await run.say(C1, "That's... our ship.", 2.8, false);
+  await run.say(C2, "That's impossible. We watched it break apart.", 3.4);
+  await run.say('HALE', `Transponder confirms. ICV Perihelion. Crew aboard: ${crewList.slice(0, 4).join(', ')}.`, 5.0);
+  // Shot D — someone on the hull
+  run.fov(46);
+  const aw = new THREE.Vector3();
+  run.shot((lt) => {
+    astro.group.getWorldPosition(aw);
+    ship.group.localToWorld(camera.position.set(10.5 - lt * 0.25, 2.6, -26 - lt * 0.1));
+    look.copy(aw); look.y += 1.2; camera.lookAt(look);
+  });
+  await run.wait(0.8);
+  await run.say(C1, "There's someone out on the hull.", 2.8);
+  run.sfx('whisper', { volume: 0.6 });
+  await run.say(C2, `${C1}... that suit has your colors.`, 3.2);
+  let tT = 0; const turner = run.on((dt) => { tT += dt; turn = Math.min(1, tT / 3.2); });
+  run.sfx('creak', { volume: 0.6, pitch: 0.7 });
+  await run.wait(3.6);
+  turner(); turn = 1;
+  await run.wait(0.7);
+  // the snap: it is suddenly right at the camera
+  const sp = new THREE.Vector3(), dir = new THREE.Vector3();
+  camera.getWorldDirection(dir); sp.copy(camera.position).addScaledVector(dir, 1.25); sp.y -= 1.6;
+  ship.group.worldToLocal(sp); astro.group.position.copy(sp);
+  astro.group.rotation.set(0, Math.PI / 2, 0); astro.head.rotation.set(0, 0, 0); // turn === 1 keeps it facing +X (the camera side)
+  run.shot(null);
+  run.scare('face'); run.strobe({ duration: 0.5, hz: 10, color: 0xffffff, intensity: 0.6 }); run.sfx('screech', { volume: 1 });
+  await run.wait(0.35);
+  run.overlay.veil('#000', 1, 0.05); hum?.stop?.(0.1);
+  await run.wait(1.2);
+  run.glitch(0.6, 1.2); run.sfx('static', { volume: 0.5 });
+  await run.say('HALE', 'W e l c o m e   h o m e ,   c r e w .', 3.2, false);
+  await run.wait(1.0);
+}
+
+// ============================================================ T_HOME — Earth, a town at night, a light blinking HELP (after VI)
+async function tHome(run) {
+  const { ctx, root, scene, camera } = run;
+  const [C1, C2] = crew(ctx);
+  run.space(30000);
+  // orbit set
+  const orbit = new THREE.Group(); root.add(orbit);
+  const stars = makeStars({ patchDir: PATCH, count: 6000, dark: 0 }); stars.mat.uniforms.uOpacity.value = 0.7; orbit.add(stars.points);
+  const earth = makeEarth(1000); earth.group.position.set(0, -600, -2550); earth.sun.set(0.9, 0.2, -0.4).normalize(); orbit.add(earth.group);
+  const cockpit = makeCockpit(); orbit.add(cockpit.group); cockpit.setPower(1);
+  orbit.add(new THREE.AmbientLight(0x2a3440, 1.0));
+  // town set
+  const townSet = new THREE.Group(); townSet.visible = false; root.add(townSet);
+  const town = makeTown(); townSet.add(town.group);
+  const sky = makeFleshSky(); townSet.add(sky.mesh);
+  townSet.add(new THREE.HemisphereLight(0x3a4a66, 0x0a0c08, 0.55));
+  const moon = new THREE.DirectionalLight(0x9fb4dc, 0.6); moon.position.set(-0.5, 0.42, -0.6); townSet.add(moon);
+  const puff = glowTexture('rgba(255,255,255,0.9)', 'rgba(255,255,255,0.35)');
+  for (const [y, c] of [[260, 0x2a3444], [330, 0x313c4c], [400, 0x384456]]) townSet.add(makeCloudLayer({ y, map: puff, color: c, opacity: 0.5, spread: 1700, size: 150 }));
+  const hollow = makeHollowFigure(); hollow.group.visible = false; townSet.add(hollow.group);
+  const fogC = new THREE.Color(0x0b1018);
+  const mt = morse('.... . .-.. .--.', 0.2);
+  let mState = 'steady', mT = 0;
+  run.on((dt, t) => {
+    stars.update(camera, t); earth.update(t); cockpit.update(dt); town.update(dt); sky.update(camera, t, 0);
+    mT += dt; let m = 1;
+    if (mState === 'flicker') m = Math.random() < 0.35 ? 0.08 : 1;
+    else if (mState === 'morse') { m = 0.03; for (const [a, b] of mt.on) if (mT >= a && mT < b) { m = 1; break; } }
+    else if (mState === 'off') m = 0;
+    town.setMorse(m);
+  });
+  openCut(run);
+  // Shot A — cockpit, Earth in the viewport
+  run.fov(62);
+  run.shot((lt) => { camera.position.set(Math.sin(lt * 0.4) * 0.03, 0.3, 1.2); camera.lookAt(0.05 * Math.sin(lt * 0.2), 0.08, -10); });
+  run.overlay.veil('#000', 0, 2.5);
+  const hum = run.loop('engine_hum', { volume: 0.25 });
+  await run.wait(1.6);
+  await run.say('HALE', 'Earth orbit. Beginning descent.', 2.8);
+  await run.say(C1, "Control, this is Perihelion. We're coming home. Do you read?", 4.0);
+  run.sfx('static', { volume: 0.35 });
+  await run.wait(1.8);
+  // Shot B — down through the clouds
+  orbit.visible = false; townSet.visible = true; hum?.stop?.(0.5);
+  scene.background = fogC.clone(); scene.fog = new THREE.FogExp2(fogC.clone(), 0.0032);
+  run.fov(58);
+  const c0 = new THREE.Vector3(-420, 560, 420), c1 = new THREE.Vector3(-150, 95, 140), look = new THREE.Vector3();
+  run.shot((lt) => { camera.position.copy(c0).lerp(c1, smooth(lt / 9.5)); look.set(40, 0, -20); camera.lookAt(look); });
+  run.overlay.veil('#ff6a20', 0.32, 0.05);
+  run.sfx('rocket_launch', { volume: 0.45, pitch: 0.6 }); run.shake(0.5, 3);
+  const wind = run.loop('wind', { volume: 0.45 });
+  await run.wait(0.2);
+  run.overlay.veil('#ff6a20', 0, 2.6);
+  await run.say('HALE', 'Entry interface. Hull temperature nominal.', 3.0);
+  await run.say(C1, "Control, we're through the clouds. Do you read?", 3.2);
+  await run.wait(0.8);
+  await run.say('HALE', 'No response. No air traffic. No satellites. Nothing.', 3.6);
+  // Shot C — gliding over the town
+  run.fov(55);
+  run.shot((lt) => { camera.position.set(-130 + lt * 16, 70 - lt * 2.6, 44 - lt * 1.2); look.set(camera.position.x + 120, 0, -6); camera.lookAt(look); });
+  wind?.setVolume?.(0.25);
+  await run.wait(0.8);
+  await run.say(C2, 'There. A town... the streetlights are on.', 3.2);
+  run.sfx('beep', { volume: 0.12, pitch: 1.4 }); await run.wait(0.35); run.sfx('beep', { volume: 0.12, pitch: 1.4 });
+  await run.say(C1, 'So where is everybody?', 2.6);
+  run.sfx('beep', { volume: 0.12, pitch: 1.4 }); await run.wait(0.35); run.sfx('beep', { volume: 0.12, pitch: 1.4 });
+  await run.wait(1.4);
+  // Shot D — street level under the one lamp that blinks
+  const mg = town.morseGround;
+  run.fov(55);
+  run.shot((lt) => { camera.position.set(mg.x - 9 + lt * 0.12, 1.65, mg.z + 11 - lt * 0.15); look.set(mg.x, 3.2, mg.z); camera.lookAt(look); });
+  mState = 'flicker'; run.sfx('static', { volume: 0.2 });
+  await run.wait(1.4);
+  mState = 'morse'; mT = 0;
+  run.line(C2, "That streetlight... it's blinking. In a pattern.", 3.4);
+  await run.wait(mt.total - 4.2);
+  run.line('HALE', 'Morse. H... E... L... P.', 4.0);
+  await run.wait(4.4);
+  mState = 'off'; run.sfx('whisper', { volume: 0.7 });
+  await run.wait(1.6);
+  hollow.group.position.set(mg.x + 0.6, 0, mg.z + 1.4);
+  hollow.group.rotation.y = Math.atan2(camera.position.x - hollow.group.position.x, camera.position.z - hollow.group.position.z);
+  hollow.group.visible = true; mState = 'steady'; run.sfx('static', { volume: 0.3 });
+  await run.wait(0.6);
+  run.scare('lunge', { style: 'hollow' }); run.strobe({ duration: 0.8, hz: 8, color: 0xffb060, intensity: 0.6 }); run.sfx('screech', { volume: 1 });
+  await run.wait(0.4);
+  run.overlay.veil('#000', 1, 0.05); wind?.stop?.(0.2);
+  try { ctx.audio?.ambience?.('silence'); } catch (e) { /* ignore */ }
+  await run.wait(1.6);
+}
+
+// ============================================================ T_HEART — the sky tears open; it was never Earth (after VII)
+async function tHeart(run) {
+  const { ctx, root, scene, camera } = run;
+  const [C1, C2] = crew(ctx);
+  run.space(30000);
+  const townSet = new THREE.Group(); root.add(townSet);
+  const town = makeTown(); townSet.add(town.group);
+  const sky = makeFleshSky(); townSet.add(sky.mesh);
+  townSet.add(new THREE.HemisphereLight(0x3a4a66, 0x0a0c08, 0.55));
+  const moonL = new THREE.DirectionalLight(0x9fb4dc, 0.6); moonL.position.set(-0.5, 0.42, -0.6); townSet.add(moonL);
+  const redL = new THREE.DirectionalLight(0xff2a18, 0); townSet.add(redL);
+  const fogC = new THREE.Color(0x0b1018);
+  scene.background = fogC.clone(); scene.fog = new THREE.FogExp2(fogC.clone(), 0.0028);
+  const tb = town.towerBase;
+  const camA = tb.clone().add(new THREE.Vector3(-60, -4.7, 75)), tearAt = tb.clone().add(new THREE.Vector3(40, 170, -170));
+  const C = tearAt.clone().sub(camA).normalize(), Ax = new THREE.Vector3().crossVectors(C, new THREE.Vector3(0, 1, 0)).normalize().add(new THREE.Vector3(0, 0.25, 0));
+  sky.aim(C, Ax); redL.position.copy(C);
+  let tear = 0, tearGoal = 0, beatOn = false, pulse = 0;
+  const heartbeat = { ph: 0, rate: 0.8 };
+  const beatShape = (ph) => Math.exp(-Math.pow((ph - 0.04) / 0.05, 2)) + 0.65 * Math.exp(-Math.pow((ph - 0.24) / 0.05, 2));
+  run.on((dt, t) => {
+    town.update(dt);
+    tear += (tearGoal - tear) * Math.min(1, dt * 1.6); sky.setTear(tear);
+    if (beatOn) { const prev = heartbeat.ph; heartbeat.ph = (heartbeat.ph + dt * heartbeat.rate) % 1; if (heartbeat.ph < prev) { run.sfx('heartbeat', { volume: 1, pitch: 0.5 }); run.shake(0.18, 0.4); } pulse = beatShape(heartbeat.ph); }
+    sky.update(camera, t, pulse); redL.intensity = tear * (0.4 + 1.2 * pulse);
+  });
+  openCut(run);
+  // Shot A — the radio tower on the hill
+  run.fov(58);
+  const look = new THREE.Vector3(), lookA = tb.clone().add(new THREE.Vector3(0, 50, 0));
+  let tilt = 0;
+  run.shot((lt) => { camera.position.copy(camA).add(look.set(lt * 0.15, 0, -lt * 0.1)); look.copy(lookA).lerp(tearAt, smooth(tilt)); camera.lookAt(look); });
+  const tilter = run.on((dt) => { if (tearGoal > 0) tilt = Math.min(1, tilt + dt * 0.3); });
+  run.overlay.veil('#000', 0, 2.0);
+  const wind = run.loop('wind', { volume: 0.35 });
+  await run.wait(1.4);
+  run.sfx('beep', { volume: 0.5 });
+  await run.say('HALE', 'Antenna aligned. Transmitting on every band.', 3.4);
+  run.sfx('static', { volume: 0.35 });
+  await run.say(C1, "Control, this is Perihelion. We're home. Please... anyone.", 4.2);
+  await run.wait(1.6);
+  run.sfx('thunder', { volume: 0.9, pitch: 0.5 }); run.glitch(0.4, 0.5); run.shake(0.3, 1.5);
+  tearGoal = 0.14; run.sfx('growl', { volume: 0.8, pitch: 0.3 });
+  await run.say(C2, 'What is that? In the sky—', 2.4);
+  tearGoal = 1; beatOn = true;
+  run.strobe({ duration: 1.6, hz: 7, color: 0xff2a18, intensity: 0.6 });
+  run.sfx('stinger', { volume: 1 }); run.sfx('screech', { volume: 0.9, pitch: 0.5 }); run.shake(0.9, 2.6); run.glitch(0.6, 0.8);
+  await run.wait(1.4);
+  await run.say(C1, 'The sky is tearing open!', 2.6);
+  await run.wait(1.4);
+  tilter();
+  // Shot B — falling
+  run.overlay.veil('#000', 1, 0.12);
+  await run.wait(0.15);
+  townSet.visible = false; wind?.stop?.(0.2);
+  scene.background = new THREE.Color(0x000000); scene.fog = null;
+  const tun = makeFleshTunnel({ radius: 10, base: 0x3a0808, vein: 0xff3020, fog: 0.02, scale: 0.14 }); root.add(tun.mesh);
+  heartbeat.rate = 1.6;
+  let off = 0, roll = 0;
+  const fall = run.on((dt, t) => { off -= dt * (40 + roll * 6); roll += dt; tun.update(t, off); tun.mat.uniforms.uPulse.value = pulse; });
+  run.fov(78);
+  run.shot((lt) => { const a = lt * 1.3; camera.up.set(Math.sin(a), Math.cos(a), 0); camera.position.set(Math.sin(lt * 2.1) * 1.2, Math.cos(lt * 1.7) * 1.2, 40); camera.lookAt(Math.sin(lt) * 3, Math.cos(lt * 0.8) * 3, -100); });
+  run.overlay.veil('#000', 0, 0.3);
+  run.shake(0.6, 6.5); run.sfx('warp', { volume: 0.5, pitch: 0.5 });
+  await run.say(C2, 'We are falling—!', 2.0, false);
+  run.glitch(0.7, 0.6);
+  await run.say('HALE', 'Altitude— there is no altitude— there is no—', 3.4);
+  run.overlay.veil('#000', 1, 0.5);
+  await run.wait(0.6);
+  fall(); camera.up.set(0, 1, 0); tun.mesh.visible = false;
+  // Shot C — the heart
+  const cav = makeFleshCavern(1500); root.add(cav.mesh);
+  const heart = makeHeart(95); heart.group.position.set(0, -40, 0); heart.group.rotation.set(0.15, 0.4, 0.35); root.add(heart.group);
+  const glowS = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture('rgba(255,80,50,1)', 'rgba(255,30,20,0.35)'), color: 0xff3020, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.4 }));
+  glowS.position.set(0, -20, -160); glowS.scale.setScalar(1100); root.add(glowS);
+  const motes = makeDust({ count: 260, color: 0xff6a50, opacity: 0.45, box: 160 }); root.add(motes.points);
+  beatOn = false; heart.rate = 0.7;
+  run.on((dt, t) => {
+    if (heart.update(dt, t)) { run.sfx('heartbeat', { volume: 1, pitch: 0.42 }); run.shake(0.22 + 0.1 * heart.rate, 0.45); }
+    cav.update(t, heart.pulse * 0.8); glowS.material.opacity = 0.25 + 0.35 * Math.min(1, heart.pulse); motes.update(camera, t);
+  });
+  run.fov(50);
+  run.shot((lt) => { camera.position.set(60 - lt * 2, 20 + lt * 0.5, 590 - lt * 10); look.set(0, -10 + lt * 0.8, 0); camera.lookAt(look); });
+  run.overlay.veil('#000', 0, 3.0);
+  await run.wait(3.2);
+  await run.say('HALE', 'It was never Earth.', 3.2, false);
+  await run.wait(0.8);
+  await run.say('HALE', 'We are inside it.', 2.8, false);
+  await run.wait(0.6);
+  run.sfx('whisper', { volume: 0.7 });
+  await run.say('HALE', 'We have always been inside it.', 4.2, false);
+  heart.convulse(1.5); heart.rate = 2.2;
+  run.strobe({ duration: 1.4, hz: 9, color: 0xff1810, intensity: 0.65 }); run.shake(1.0, 1.6); run.sfx('screech', { volume: 1, pitch: 0.4 }); run.sfx('growl', { volume: 1, pitch: 0.3 });
+  await run.wait(1.3);
+  run.scare('face');
+  await run.wait(0.3);
+  run.overlay.veil('#000', 1, 0.05);
+  try { ctx.audio?.ambience?.('silence'); } catch (e) { /* ignore */ }
+  await run.wait(2.0);
+}
+
+const TIMELINES = { intro, l1_end: l1End, l2_end: l2End, ending, t_hive: tHive, t_station: tStation, t_mirror: tMirror, t_home: tHome, t_heart: tHeart };
 
 export function playCutscene(name, ctx) {
   const tl = TIMELINES[name];

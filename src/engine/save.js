@@ -1,10 +1,20 @@
 // STARLESS — save.js (GAME). localStorage persistence.
-// Save object: { levelIndex, levelSave, unlocked, t }
-// `unlocked` = highest chapter reached (1..3). Also mirrored under its own key so
-// clients (who never write a checkpoint) and clear() keep their unlocked chapters.
+// Save object (v2): { v: 2, levelId, levelIndex, levelSave, unlocked, t }
+// The chapter is identified by levelId ('l1', 'l4', ...); levelIndex (position in CONFIG.chapters) is derived on load,
+// so reordering chapters never sends a save to the wrong level. Old (v1) saves only had levelIndex in the old
+// 3-chapter order ['l1','l2','l3'] and are migrated on read.
+// `unlocked` = highest chapter POSITION reached (1..N). Mirrored under its own key so clients (who never write a
+// checkpoint) and clear() keep their unlocked chapters.
+import { CONFIG } from '../config.js';
 
 const KEY = 'starless.save';
-const UKEY = 'starless.unlocked';
+const UKEY_OLD = 'starless.unlocked';   // v1: count in the old 3-chapter order
+const UKEY = 'starless.unlocked2';      // v2: count in CONFIG.chapters order
+const OLD_ORDER = ['l1', 'l2', 'l3'];
+
+const chapters = () => (CONFIG && Array.isArray(CONFIG.chapters) ? CONFIG.chapters : []);
+const idxOf = (id) => chapters().findIndex((c) => c.id === id);
+const idAt = (i) => (chapters()[i] ? chapters()[i].id : null);
 
 function readRaw() {
   try {
@@ -17,33 +27,80 @@ function readRaw() {
   }
 }
 
-function readUnlockedKey() {
+function readInt(key) {
   try {
-    const n = parseInt(localStorage.getItem(UKEY), 10);
-    return Number.isFinite(n) ? n : 0;
+    const n = parseInt(localStorage.getItem(key), 10);
+    return Number.isFinite(n) ? n : null;
   } catch (e) {
-    return 0;
+    return null;
   }
 }
 
-/** Returns the checkpoint save or null. */
+// old unlocked count (old order) -> new position count
+function migrateUnlockedCount(n) {
+  n = Math.floor(+n || 0);
+  if (n <= 0) return 0;
+  const id = OLD_ORDER[Math.min(OLD_ORDER.length, n) - 1];
+  const i = idxOf(id);
+  return i >= 0 ? i + 1 : 1;
+}
+
+/** Resolves a raw save (v1 or v2) to { levelId, levelIndex } in the current order, or null. */
+function resolve(d) {
+  if (!d) return null;
+  let id = typeof d.levelId === 'string' ? d.levelId : null;
+  if (!id) {
+    // v1: index into the old 3-chapter order
+    const oi = Math.floor(+d.levelIndex);
+    if (!Number.isFinite(oi) || oi < 0) return null;
+    id = OLD_ORDER[oi] || null;
+    if (!id) return null;
+  }
+  const i = idxOf(id);
+  if (i < 0) return null;
+  return { levelId: id, levelIndex: i };
+}
+
+function readUnlockedKey() {
+  const v2 = readInt(UKEY);
+  if (v2 != null) return v2;
+  // one-time migration from the v1 key / v1 save
+  const old = readInt(UKEY_OLD);
+  const d = readRaw();
+  const oldSaveUnlocked = d && !d.levelId && d.v !== 2 ? +d.unlocked || 0 : 0;
+  const n = Math.max(migrateUnlockedCount(old || 0), migrateUnlockedCount(oldSaveUnlocked), d && d.v === 2 ? +d.unlocked || 0 : 0);
+  try { localStorage.setItem(UKEY, String(Math.max(1, n))); } catch (e) { /* ignore */ }
+  return Math.max(1, n);
+}
+
+/** Returns the checkpoint save { levelId, levelIndex, levelSave, unlocked, t } or null. */
 export function load() {
   const d = readRaw();
-  if (!d || !Number.isFinite(+d.levelIndex) || +d.levelIndex < 0) return null;
+  const r = resolve(d);
+  if (!r) return null;
   return {
-    levelIndex: Math.floor(+d.levelIndex),
+    levelId: r.levelId,
+    levelIndex: r.levelIndex,
     levelSave: d.levelSave === undefined ? null : d.levelSave,
-    unlocked: Math.max(1, +d.unlocked || 0, readUnlockedKey()),
+    unlocked: Math.max(1, readUnlockedKey(), r.levelIndex + 1),
     t: +d.t || 0,
   };
 }
 
-/** Stores a checkpoint. data = { levelIndex, levelSave, unlocked? }. Returns true on success. */
+/** Stores a checkpoint. data = { levelId?, levelIndex, levelSave, unlocked? }. Returns true on success. */
 export function save(data) {
-  if (!data || !Number.isFinite(+data.levelIndex)) return false;
-  const levelIndex = Math.max(0, Math.floor(+data.levelIndex));
+  if (!data) return false;
+  let levelId = typeof data.levelId === 'string' && idxOf(data.levelId) >= 0 ? data.levelId : null;
+  if (!levelId) {
+    if (!Number.isFinite(+data.levelIndex)) return false;
+    levelId = idAt(Math.max(0, Math.floor(+data.levelIndex)));
+    if (!levelId) return false;
+  }
+  const levelIndex = idxOf(levelId);
   const unlocked = Math.max(getUnlocked(), +data.unlocked || 0, levelIndex + 1);
   const out = {
+    v: 2,
+    levelId,
     levelIndex,
     levelSave: data.levelSave === undefined ? null : data.levelSave,
     unlocked,
@@ -64,21 +121,20 @@ export function clear() {
   try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
 }
 
-/** Highest chapter reached (>= 1). */
+/** Highest chapter position reached (>= 1). */
 export function getUnlocked() {
-  const d = readRaw();
-  return Math.max(1, readUnlockedKey(), (d && +d.unlocked) || 0);
+  return Math.max(1, Math.min(chapters().length || 1, readUnlockedKey()));
 }
 
 /** Raises the unlocked chapter count (never lowers it). */
 export function setUnlocked(n) {
-  n = Math.floor(+n || 0);
+  n = Math.min(chapters().length || 1, Math.floor(+n || 0));
   const cur = getUnlocked();
   if (n <= cur) return cur;
   try {
     localStorage.setItem(UKEY, String(n));
     const d = readRaw();
-    if (d) { d.unlocked = n; localStorage.setItem(KEY, JSON.stringify(d)); }
+    if (d && d.v === 2) { d.unlocked = n; localStorage.setItem(KEY, JSON.stringify(d)); }
   } catch (e) { /* ignore */ }
   return n;
 }
