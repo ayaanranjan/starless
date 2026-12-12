@@ -139,12 +139,12 @@ Host AI uses ctx.players (position, noise, flashlight+yaw/pitch for light cone),
 
 ## Audio (src/audio/audio.js, AUDIO) — all synthesized
 ```js
-export const audio = { init() /*on user gesture*/, setListener(pos, forwardV3), setMasterVolume(v), ambience(name) /* 'menu','l1','l2','l3','cutscene','silence' */,
+export const audio = { init() /*on user gesture*/, setListener(pos, forwardV3), setMasterVolume(v), ambience(name) /* 'menu','l1'..'l8','cutscene','silence' */,
   play(name, {position, volume, pitch}), loop(name, {position, volume}) -> {setPosition(v3), setVolume(v), stop(fadeSec)},
   setTension(0..1), setMuffle(0..1), stinger(), speak(seconds) /* radio chatter blip under subtitles */ }
 ```
-One-shots: footstep, footstep_metal, jump, land, pickup, interact, deny, heartbeat, breath, stinger, screech, growl, click, static, beep, radio, door, alarm, warp, explosion, rocket_fail, rocket_launch, hurt, death, revive, whisper, metal_groan, thunder, ui_hover, ui_select, typing, valve, shard, gate.
-Loops: creature_breath, creature_chitter, wraith_hum, engine_hum, alarm_loop, wind, fire, beacon, rocket_charge, steam, warp_core.
+One-shots: footstep, footstep_metal, jump, land, pickup, interact, deny, heartbeat, breath, stinger, screech, growl, click, static, beep, radio, door, alarm, warp, explosion, rocket_fail, rocket_launch, hurt, death, revive, whisper, metal_groan, thunder, ui_hover, ui_select, typing, valve, shard, gate, phone, tick, squelch, ice, howl.
+Loops: creature_breath, creature_chitter, wraith_hum, engine_hum, alarm_loop, wind, fire, beacon, rocket_charge, steam, warp_core, phone_ring, heart_beat, fluorescent.
 
 ## Net (src/net/net.js, NET)
 ```js

@@ -152,6 +152,7 @@ export default class Level2 {
     this.createCreature = null;
     this.nCores = 0; this.jumpFx = [false, false, false]; // jumpFx: jump FX/lines already played on this peer
     this.loopRecs = []; this.loopRetryT = 2; this._dimCol = new THREE.Color(0x101010);
+    this.tl = []; this.trigs = []; this.mimicSeen = new Set(); this.scareT = 0;
   }
 
   // ------------------------------------------------------------------ build
@@ -172,6 +173,7 @@ export default class Level2 {
     this._syncCreatures();
     try { this._applyPal(); } catch (e) { console.error('[L2] palette', e); }
     ctx.audio?.ambience?.('l2');
+    this._setupScares();
     this.subT = 4.5;
     const n = this.nCores;
     if (n === 0) this._queue(HALE_INTRO);
@@ -806,11 +808,53 @@ export default class Level2 {
     if (this.driveDone) return; this.driveDone = true;
     this.ctx.interact?.setEnabled?.('l2_drive', false);
     this.subQ.length = 0; this.subT = 0; this._queue([['HALE', 'Coordinates... unknown. Engaging.', 4]]);
-    this.ctx.fx?.flash?.(0xffffff, 0.6, 1.5); this.ctx.fx?.shake?.(0.5, 4); this.ctx.fx?.pulseGlitch?.(0.6, 2);
+    this.ctx.fx?.flash?.(0xffffff, 0.4, 1.5); this.ctx.fx?.shake?.(0.5, 4); this.ctx.fx?.pulseGlitch?.(0.6, 2);
+    this.ctx.strobe?.({ duration: 2.4, hz: 7, color: this.universe === 3 ? 0x202020 : 0xffffff, intensity: 0.6 });
+    this._at(2.6, () => this.ctx.scare?.('face', { force: true, variant: 'stretched' })); // the Ark looks at you as it goes
     this.ctx.audio?.play?.('warp', { volume: 1 }); this.ctx.audio?.play?.('metal_groan', { volume: 0.9 });
     this.boost = 3; this.completeAt = this.t + 4.2;
   }
   _queue(lines) { for (const l of lines) this.subQ.push(l); }
+  _at(delay, fn) { this.tl.push({ at: this.t + delay, fn }); }
+  _nearLocal(pos, r) {
+    const me = this.ctx.getLocalPlayer?.();
+    return !!(me?.position && !me.downed && me.position.distanceTo(pos) < r);
+  }
+
+  // ------------------------------------------------------------------ v2 horror pass
+  // Proximity triggers are local (whoever walks in); jump / drive beats run from onEvent on every peer.
+  _setupScares() {
+    const ctx = this.ctx;
+    ctx.scareDirector = { enabled: true, minGap: 70, maxGap: 160 }; // tight corridors: a little more often than outdoors
+    const P = (c, r, y) => new THREE.Vector3(cx(c), y || 0, cz(r));
+    const add = (id, c, r, radius, fn) => {
+      try {
+        const rm = ctx.addTrigger?.({ id, pos: P(c, r), radius, onEnter: () => { if (!this._disposed) fn(); } });
+        if (typeof rm === 'function') this.trigs.push(rm);
+      } catch (e) { /* scares are optional */ }
+    };
+    // west wing: the lights die in the corridor to the core; when they return, someone is in it with you
+    add('l2_west', 5, 17, 2.2, () => { ctx.scare?.('blackout', { force: true, duration: 2.8 }); ctx.audio?.play?.('creature_chitter', { position: P(5, 15, 1), volume: 0.8 }); });
+    // north corridor: a voice right behind you
+    add('l2_north', 17, 8, 2.0, () => ctx.scare?.('whisper', { force: true }));
+    // east wing: something crosses the specimen room ahead
+    add('l2_east', 25, 17, 2.0, () => { if (!ctx.scare?.('shadow', { force: true })) ctx.scare?.('whisper', { force: true }); ctx.audio?.play?.('door', { position: P(25, 15, 1.5), volume: 0.7 }); });
+    // the Kestrel pod room: the glass creaks as you come in
+    add('l2_pods', 15, 10, 2.6, () => { ctx.audio?.play?.('creak', { position: P(13, 10, 2), volume: 0.9 }); ctx.audio?.play?.('metal_groan', { position: P(13, 9, 3), volume: 0.4, pitch: 1.3 }); });
+  }
+  // a mimic that gets within arm's reach of you shows you its face (once per mimic, per peer)
+  _scareTick(dt) {
+    this.scareT -= dt;
+    if (this.scareT > 0) return;
+    this.scareT = 0.2;
+    const me = this.ctx.getLocalPlayer?.();
+    if (!me?.position || me.downed) return;
+    for (let i = 0; i < this.creatures.length; i++) {
+      const c = this.creatures[i];
+      if (!c || c.type !== 'mimic' || this.mimicSeen.has(i) || !c.position) continue;
+      if (c.position.distanceTo(me.position) < 3.2 && this.ctx.scare?.('face', { variant: 'pale' })) this.mimicSeen.add(i);
+    }
+  }
 
   onEvent(type, data, fromId) {
     const ctx = this.ctx;
@@ -823,7 +867,15 @@ export default class Level2 {
         if (!fresh && this.jumpFx[i]) return;
         this.jumpFx[i] = true;
         const n = this.jumpFx.filter(Boolean).length;
-        ctx.fx?.flash?.(0xffffff, 1, 1.3); ctx.fx?.pulseGlitch?.(0.9, 1.4); ctx.fx?.shake?.(0.7, 1.8);
+        ctx.fx?.flash?.(0xffffff, 0.6, 1.3); ctx.fx?.pulseGlitch?.(0.9, 1.4); ctx.fx?.shake?.(0.7, 1.8);
+        ctx.strobe?.({ duration: 1.5, hz: 9, color: [0xffffff, 0xff3a24, 0x7ff0ff, 0xffffff][n] || 0xffffff, intensity: 0.6 });
+        const cp = this.coreObjs?.[i]?.pos;
+        if (cp && this._nearLocal(cp, 12)) {
+          // every jump shakes something loose in here
+          if (n === 2) this._at(3.2, () => { ctx.scare?.('lunge', { style: 'brood', force: true }); ctx.audio?.play?.('creature_chitter', { position: cp, volume: 1 }); });
+          else if (n === 3) this._at(2.6, () => ctx.scare?.('blackout', { force: true, duration: 1.8 }));
+          else this._at(4.5, () => ctx.scare?.('whisper', { force: true }));
+        }
         ctx.audio?.play?.('warp', { volume: 1 }); ctx.audio?.play?.('metal_groan', { volume: 0.8 });
         this.boost = 2.5;
         if (HALE_JUMP[n] && !this.driveDone) { this.subQ.length = 0; this.subT = 2.2; this._queue(HALE_JUMP[n]); }
@@ -903,6 +955,11 @@ export default class Level2 {
 
     // creatures
     for (let i = 0; i < this.creatures.length; i++) { const c = this.creatures[i]; if (!c) continue; try { c.update?.(dt); } catch (e) { if (!this._cw) { this._cw = true; console.error('[L2] creature update', e); } } }
+    // scripted beats (level time) + mimic face scare
+    try {
+      for (let i = this.tl.length - 1; i >= 0; i--) { const e = this.tl[i]; if (e.at <= t) { this.tl.splice(i, 1); try { e.fn(); } catch (err) { console.warn('[L2] beat', err); } } }
+      this._scareTick(dt);
+    } catch (e) { /* */ }
 
     try {
       // host: noise -> creatures; completion
@@ -957,6 +1014,8 @@ export default class Level2 {
     this._disposed = true;
     for (const l of this.loops) { try { l?.stop?.(0.5); } catch (e) { /* */ } }
     this.loops.length = 0; this.loopRecs.length = 0;
+    for (const rm of this.trigs) { try { rm(); } catch (e) { /* */ } }
+    this.trigs.length = 0; this.tl.length = 0;
     for (const c of this.creatures) { try { c?.dispose?.(); } catch (e) { /* */ } }
     this.creatures.length = 0;
     try { this.ctx.fx?.setGrade?.(GRADE[0]); this.ctx.audio?.setTension?.(0); } catch (e) { /* */ }

@@ -287,6 +287,25 @@ function squelch(g, t, p, v) {
 function bell(g, t, f, d, v, dest) {
   [1, 2.756, 5.404, 8.933].forEach((r, i) => tone(g, t, 'sine', f * r, 0.002, d / (1 + i * 0.6), v / (1 + i * 1.2), 0, dest));
 }
+// old electromechanical phone ringer: two detuned bells hammered at ~21 Hz, through a thin telephone-band body.
+// Returns the (silent) envelope gain; drive it with ringCadence().
+function ringer(g, t, p) {
+  const am = gn(g, 0.5), sh = shaper(g, 1.6), hp = flt(g, 'highpass', 380, 0.7), bp = flt(g, 'bandpass', 1500 * p, 0.9), e = gn(g, 0);
+  chain(am, sh, hp, bp, e, g.out);
+  lfo(g, 21, 0.5, am.gain, t, 'square');
+  [[1, 0.5], [2.76, 0.18], [5.4, 0.06]].forEach(([r, v]) => {
+    [907, 1063].forEach((f) => { const o = osc(g, 'sine', f * r * p, t, rnd(-6, 6)), og = gn(g, v); o.connect(og); og.connect(am); });
+  });
+  return e;
+}
+// "brring-brring": 0.4 s on, 0.2 s off, 0.4 s on, bells ringing out
+function ringCadence(G, t0, v) {
+  G.setValueAtTime(0.0001, t0);
+  G.linearRampToValueAtTime(v, t0 + 0.015); G.setValueAtTime(v, t0 + 0.4); G.exponentialRampToValueAtTime(v * 0.03, t0 + 0.56);
+  G.linearRampToValueAtTime(v, t0 + 0.615); G.setValueAtTime(v, t0 + 1.0); G.exponentialRampToValueAtTime(0.0001, t0 + 1.35);
+}
+// sub-group that shares A's lifetime (nodes / timers / dead flag) but has its own output gain
+function sub(A, vol) { const s = Object.create(A); s.out = gn(A, vol); s.out.connect(A.out); return s; }
 
 // ---------------------------------------------------------------- one-shots: fn(g, t, pitch, opts) -> duration
 const SFX = {
@@ -765,12 +784,77 @@ const SFX = {
     fl.frequency.exponentialRampToValueAtTime(4000, t + 1.3);
     return D + 0.5;
   },
+  // ---- v2 one-shots
+  phone(g, t, p) { // one double-ring of an old electromechanical phone
+    ringCadence(ringer(g, t, p).gain, t, 0.55);
+    return 1.45;
+  },
+  tick(g, t, p) { // clock escapement tick
+    burst(g, t, 'white', 'bandpass', rnd(2800, 3600) * p, 4, 0.0008, 0.014, 3.2);
+    tone(g, t, 'sine', 1900 * p, 0.0008, 0.025, 0.22, 1500 * p);
+    thump(g, t, 520 * p, 260 * p, 0.03, 0.5);
+    return 0.12;
+  },
+  squelch(g, t, p) { // wet flesh: gurgling low formant + sticky pops
+    const D = rnd(0.5, 0.9);
+    const n = nz(g, 'brown', t, rnd(0.8, 1.2)), bp = flt(g, 'bandpass', 300 * p, 3.5), lp = flt(g, 'lowpass', 1600 * p, 0.8), e = gn(g, 0);
+    chain(n, bp, lp, e, g.out);
+    bp.frequency.setValueAtTime(260 * p, t);
+    let tt = t;
+    while (tt < t + D) { tt += rnd(0.03, 0.08); bp.frequency.linearRampToValueAtTime(rnd(180, 900) * p, tt); }
+    e.gain.setValueAtTime(0, t);
+    e.gain.linearRampToValueAtTime(2.4, t + 0.03);
+    e.gain.exponentialRampToValueAtTime(0.5, t + D * 0.5);
+    e.gain.exponentialRampToValueAtTime(0.0001, t + D);
+    burst(g, t, 'pink', 'bandpass', 1300 * p, 2, 0.002, 0.07, 0.45); // the slap
+    const k = 3 + ((Math.random() * 4) | 0);
+    for (let i = 0; i < k; i++) { const tb = t + rnd(0.02, D * 0.85), f = rnd(140, 420) * p; tone(g, tb, 'sine', f, 0.003, rnd(0.03, 0.07), rnd(0.15, 0.35), f * rnd(1.8, 3)); }
+    return D + 0.15;
+  },
+  ice(g, t, p) { // ice crack: snap, ringing tension chirp, splinter crackle
+    burst(g, t, 'white', 'highpass', 2500 * p, 0.7, 0.0008, 0.05, 1.3);
+    thump(g, t, 160 * p, 60 * p, 0.12, 0.5);
+    const f = rnd(2400, 3600) * p;
+    tone(g, t + 0.01, 'sine', f, 0.002, rnd(0.35, 0.6), 0.12, f * 0.35);
+    tone(g, t + 0.01, 'sine', f * 1.5, 0.002, 0.3, 0.04, f * 0.5);
+    const c = nz(g, 'white', t, 1), cb = flt(g, 'bandpass', 4200 * p, 2), ce = gn(g, 0);
+    chain(c, cb, ce, g.out);
+    let tt = t + 0.03;
+    const end = t + rnd(0.4, 0.8);
+    while (tt < end) {
+      ce.gain.setValueAtTime(Math.max(0.002, rnd(0.15, 0.7) * (1 - (tt - t) / (end - t + 0.05))), tt);
+      ce.gain.exponentialRampToValueAtTime(0.001, tt + 0.004);
+      tt += rnd(0.008, 0.06);
+    }
+    return end - t + 0.6;
+  },
+  howl(g, t, p) { // far-off canine-ish howl: glide up, wavering hold, fall; 'oo' formants, rasp from growl noise
+    const D = rnd(2.4, 3.6), f0 = rnd(300, 360) * p;
+    const o = osc(g, 'sawtooth', f0, t), o2 = osc(g, 'triangle', f0 * 1.004, t);
+    const v = osc(g, 'sine', rnd(4.5, 6), t), vd = gn(g, 14);
+    v.connect(vd); vd.connect(o.detune); vd.connect(o2.detune);
+    [o, o2].forEach((x) => {
+      x.frequency.setValueAtTime(f0, t);
+      x.frequency.linearRampToValueAtTime(f0 * 1.7, t + D * 0.28);
+      x.frequency.linearRampToValueAtTime(f0 * 1.58, t + D * 0.72);
+      x.frequency.linearRampToValueAtTime(f0 * 0.85, t + D);
+    });
+    const pre = gn(g, 1), f1 = flt(g, 'bandpass', 430 * p, 4), f2 = flt(g, 'bandpass', 880 * p, 6), f2g = gn(g, 0.5), e = gn(g, 0), sh = shaper(g, 1.5);
+    o.connect(pre); o2.connect(pre); pre.connect(sh); sh.connect(f1); sh.connect(f2); f2.connect(f2g); f1.connect(e); f2g.connect(e); e.connect(g.out);
+    const n = nz(g, 'brown', t, 1), ng = gn(g, 0.25); n.connect(ng); ng.connect(f1);
+    e.gain.setValueAtTime(0, t);
+    e.gain.linearRampToValueAtTime(1.3, t + D * 0.2);
+    e.gain.linearRampToValueAtTime(1.0, t + D * 0.75);
+    e.gain.exponentialRampToValueAtTime(0.0001, t + D);
+    return D + 0.2;
+  },
 };
 const REV = {
   footstep: 0.06, footstep_metal: 0.2, jump: 0.04, land: 0.1, pickup: 0.35, interact: 0.08, deny: 0.05, heartbeat: 0, breath: 0.04,
   stinger: 0.9, screech: 0.6, growl: 0.4, click: 0.3, static: 0.04, beep: 0.12, radio: 0.04, door: 0.3, alarm: 0.4, warp: 0.7,
   explosion: 0.6, rocket_fail: 0.5, rocket_launch: 0.4, hurt: 0.08, death: 0.7, revive: 0.5, whisper: 0.7, rwhisper: 0.9,
   metal_groan: 0.8, creak: 0.6, drip: 0.8, ping: 1, thunder: 0.6, ui_hover: 0, ui_select: 0.04, typing: 0, valve: 0.35, shard: 0.8, gate: 0.8,
+  phone: 0.5, tick: 0.3, squelch: 0.35, ice: 0.7, howl: 0.9,
 };
 // non-positional plays of these go to the unmuffled "inner" bus (UI, own body, helmet comms)
 const INNER = new Set(['ui_hover', 'ui_select', 'typing', 'heartbeat', 'breath', 'hurt', 'death', 'revive', 'radio', 'static', 'beep', 'deny', 'stinger']);
@@ -964,8 +1048,57 @@ const LOOPS = {
     l.connect(shd); shd.connect(sh.gain);
     [880, 1318.5, 1760.6].forEach((fr) => { const o = osc(L, 'sine', fr * p, t); o.connect(sh); });
   },
+  // ---- v2 loops
+  phone_ring(L, p) { // a phone that keeps ringing: double-ring cadence every 3 s (place it with {position})
+    const e = ringer(L, ac.currentTime, p);
+    sched(L, rnd(0.05, 0.5), () => { ringCadence(e.gain, ac.currentTime + 0.03, 0.5); return 3.0; });
+  },
+  heart_beat(L, p, o) {
+    // colossal heart: distorted sub "lub-dub" + wet slap. Rate = o.bpm (read every beat, so a level may mutate the
+    // opts object it passed to loop() to speed the heart up), default 46 * pitch.
+    const t = ac.currentTime;
+    const s = osc(L, 'sine', 42 * p, t), s2 = osc(L, 'triangle', 84 * p, t), sg = gn(L, 0), s2g = gn(L, 0);
+    const sh = shaper(L, 2.2), lp = flt(L, 'lowpass', 240, 0.9);
+    s.connect(sg); s2.connect(s2g); sg.connect(sh); s2g.connect(sh); sh.connect(lp); lp.connect(L.out);
+    const n = nz(L, 'brown', t, 1), nb = flt(L, 'lowpass', 300, 1.2), ng = gn(L, 0);
+    chain(n, nb, ng, L.out);
+    const wn = nz(L, 'pink', t, 0.8), wb = flt(L, 'bandpass', 520 * p, 2.5), wg = gn(L, 0);
+    chain(wn, wb, wg, L.out);
+    sched(L, 0.1, () => {
+      const t0 = ac.currentTime + 0.04;
+      const bpm = clamp(num(o && o.bpm, 46 * p), 20, 180), per = 60 / bpm, gap = Math.min(0.34, per * 0.32);
+      [[t0, 1], [t0 + gap, 0.7]].forEach(([tb, v]) => {
+        s.frequency.setValueAtTime(60 * p, tb); s.frequency.exponentialRampToValueAtTime(30 * p, tb + 0.28);
+        sg.gain.setValueAtTime(0.0001, tb); sg.gain.linearRampToValueAtTime(1.1 * v, tb + 0.012); sg.gain.exponentialRampToValueAtTime(0.0001, tb + 0.45);
+        s2g.gain.setValueAtTime(0.0001, tb); s2g.gain.linearRampToValueAtTime(0.25 * v, tb + 0.008); s2g.gain.exponentialRampToValueAtTime(0.0001, tb + 0.16);
+        ng.gain.setValueAtTime(0.0001, tb); ng.gain.linearRampToValueAtTime(1.6 * v, tb + 0.02); ng.gain.exponentialRampToValueAtTime(0.0001, tb + 0.5);
+        wg.gain.setValueAtTime(0.0001, tb + 0.01); wg.gain.linearRampToValueAtTime(0.5 * v, tb + 0.03); wg.gain.exponentialRampToValueAtTime(0.0001, tb + 0.24);
+      });
+      return per;
+    });
+  },
+  fluorescent(L, p) { // buzzing tube: 120 Hz ballast hum + rattly HF buzz, occasional stutter
+    const t = ac.currentTime;
+    const lp = flt(L, 'lowpass', 900, 1), hum = gn(L, 0.1);
+    lp.connect(hum); hum.connect(L.out);
+    [[120, 'sawtooth', 0.6], [240, 'sine', 0.4], [360, 'square', 0.12]].forEach(([f, ty, v]) => { const o = osc(L, ty, f * p, t), og = gn(L, v); o.connect(og); og.connect(lp); });
+    const n = nz(L, 'white', t, 1), bp = flt(L, 'bandpass', 3800 * p, 1.5), am = gn(L, 0.02), ng = gn(L, 1);
+    chain(n, bp, am, ng, L.out);
+    lfo(L, 120 * p, 0.02, am.gain, t, 'square');
+    sched(L, rnd(1, 4), () => {
+      let tt = ac.currentTime + 0.03;
+      const k = 1 + ((Math.random() * 4) | 0);
+      for (let i = 0; i < k; i++) {
+        const d = rnd(0.03, 0.12);
+        hum.gain.setValueAtTime(0.015, tt); ng.gain.setValueAtTime(0.1, tt);
+        hum.gain.setValueAtTime(0.1, tt + d); ng.gain.setValueAtTime(1, tt + d);
+        tt += d + rnd(0.04, 0.2);
+      }
+      return tt - ac.currentTime + rnd(3, 11);
+    });
+  },
 };
-const LOOP_REV = { creature_breath: 0.35, creature_chitter: 0.3, wraith_hum: 0.7, engine_hum: 0.15, alarm_loop: 0.4, wind: 0.2, fire: 0.15, beacon: 0.8, rocket_charge: 0.3, steam: 0.2, warp_core: 0.4 };
+const LOOP_REV = { creature_breath: 0.35, creature_chitter: 0.3, wraith_hum: 0.7, engine_hum: 0.15, alarm_loop: 0.4, wind: 0.2, fire: 0.15, beacon: 0.8, rocket_charge: 0.3, steam: 0.2, warp_core: 0.4, phone_ring: 0.5, heart_beat: 0.5, fluorescent: 0.15 };
 
 // ---------------------------------------------------------------- ambience beds: fn(A) (A.out and A.wet are faded)
 function wet(A, node, amt) { const s = gn(A, amt); node.connect(s); s.connect(A.wet); }
@@ -1083,6 +1216,159 @@ const AMB = {
     lfo(A, 0.07, 0.01, ag.gain, t);
     sched(A, rnd(5, 9), () => { shot(A, 'rwhisper', { volume: rnd(0.15, 0.35), pitch: rnd(0.8, 1.2), _pan: rnd(-1, 1) }); return rnd(6, 14); });
     sched(A, rnd(12, 25), () => { shot(A, 'whisper', { volume: rnd(0.08, 0.16), pitch: rnd(0.7, 0.95), _pan: rnd(-1, 1), _rev: 1.2 }); return rnd(15, 35); });
+  },
+  l4(A) { // THE HIVE: breathing walls, slow distant heartbeat, chittering, drips, wet flesh
+    const t = ac.currentTime;
+    const br = nz(A, 'brown', t, 0.9), bf = flt(A, 'bandpass', 260, 1.6), ml = flt(A, 'lowpass', 900, 0.7), bg = gn(A, 0.25);
+    chain(br, bf, ml, bg, A.out); wet(A, bg, 0.5);
+    const pk = nz(A, 'pink', t, 0.7), pf = flt(A, 'bandpass', 700, 3), pg = gn(A, 0.02); // gurgle riding the breath
+    chain(pk, pf, pg, A.out);
+    lfo(A, 6.5, 160, pf.frequency, t);
+    sched(A, 0.2, () => {
+      const t0 = ac.currentTime + 0.05, inh = rnd(2.2, 3.4), exh = rnd(2.8, 4.2);
+      bg.gain.setValueAtTime(0.25, t0); bg.gain.linearRampToValueAtTime(rnd(0.9, 1.3), t0 + inh); bg.gain.linearRampToValueAtTime(0.25, t0 + inh + exh);
+      bf.frequency.setValueAtTime(200, t0); bf.frequency.linearRampToValueAtTime(rnd(380, 520), t0 + inh); bf.frequency.linearRampToValueAtTime(180, t0 + inh + exh);
+      pg.gain.setValueAtTime(0.02, t0); pg.gain.linearRampToValueAtTime(0.12, t0 + inh * 0.9); pg.gain.linearRampToValueAtTime(0.02, t0 + inh + exh);
+      return inh + exh + rnd(0, 0.6);
+    });
+    const dl = flt(A, 'lowpass', 160, 1.5), dr = gn(A, 0.14);
+    dl.connect(dr); dr.connect(A.out);
+    [[38, 'sawtooth', 0.6], [38.3, 'sawtooth', 0.5], [57, 'sine', 0.5]].forEach(([f, ty, v]) => { const o = osc(A, ty, f, t), og = gn(A, v); o.connect(og); og.connect(dl); });
+    lfo(A, 0.11, 40, dl.frequency, t);
+    LOOPS.heart_beat(sub(A, 0.22), 0.8, { bpm: 34 });
+    sched(A, rnd(4, 9), () => { shot(A, 'click', { volume: rnd(0.04, 0.1), pitch: rnd(1.1, 1.5), _pan: rnd(-1, 1), _lp: 2200, _rev: 1.1 }); return rnd(5, 14); });
+    sched(A, rnd(1, 3), () => { shot(A, 'drip', { volume: rnd(0.12, 0.35), pitch: rnd(0.6, 1.1), _pan: rnd(-1, 1), _rev: 1 }); return rnd(1.2, 5); });
+    sched(A, rnd(6, 12), () => { shot(A, 'squelch', { volume: rnd(0.12, 0.3), pitch: rnd(0.7, 1.2), _pan: rnd(-1, 1), _lp: 1400 }); return rnd(8, 20); });
+    sched(A, rnd(20, 40), () => { shot(A, 'growl', { volume: rnd(0.05, 0.1), pitch: rnd(0.45, 0.6), _pan: rnd(-1, 1), _lp: 420, _rev: 1 }); return rnd(30, 60); });
+  },
+  l5(A) { // THE LONG NIGHT: black-hole sub pressure, cold air hiss, wrong clocks, tube buzz, hull groans, ice
+    const t = ac.currentTime;
+    const sb = gn(A, 0.22);
+    sb.connect(A.out);
+    [[27.5, 1], [27.9, 0.8], [41.2, 0.35]].forEach(([f, v]) => { const o = osc(A, 'sine', f, t), og = gn(A, v); o.connect(og); og.connect(sb); });
+    lfo(A, 0.04, 0.08, sb.gain, t);
+    const h = nz(A, 'white', t, 1), hh = flt(A, 'highpass', 3200, 0.6), hl = flt(A, 'lowpass', 9000, 0.7), hg = gn(A, 0.035);
+    chain(h, hh, hl, hg, A.out); wet(A, hg, 0.3);
+    lfo(A, 0.09, 0.018, hg.gain, t);
+    lfo(A, 0.05, 900, hh.frequency, t);
+    const r = nz(A, 'brown', t, 1), rl = flt(A, 'lowpass', 180, 0.7), rg = gn(A, 0.25);
+    chain(r, rl, rg, A.out);
+    LOOPS.fluorescent(sub(A, 0.35), 1);
+    // clocks that drift, race, crawl and stop (time dilation)
+    let rate = 1, mode = 0, left = 20;
+    sched(A, rnd(1, 3), () => {
+      if (--left <= 0) { mode = (Math.random() * 4) | 0; left = 6 + ((Math.random() * 18) | 0); rate = mode === 1 ? rnd(0.35, 0.6) : mode === 2 ? rnd(1.8, 3.2) : 1; }
+      if (mode === 3) { left = Math.min(left, 3); return rnd(1.5, 4); }
+      shot(A, 'tick', { volume: rnd(0.16, 0.24), pitch: mode === 2 ? 1.15 : rnd(0.95, 1.02), _pan: -0.35, _rev: 0.6 });
+      return 1 / rate;
+    });
+    sched(A, rnd(0.3, 0.9), () => { shot(A, 'tick', { volume: 0.09, pitch: 0.78, _pan: 0.6, _lp: 2500, _rev: 1 }); return 1.07; });
+    sched(A, rnd(8, 16), () => { shot(A, 'metal_groan', { volume: rnd(0.2, 0.4), pitch: rnd(0.4, 0.65), _pan: rnd(-1, 1), _lp: 600, _rev: 1 }); return rnd(14, 32); });
+    sched(A, rnd(12, 25), () => { shot(A, 'ice', { volume: rnd(0.08, 0.2), pitch: rnd(0.8, 1.2), _pan: rnd(-1, 1), _rev: 1 }); return rnd(14, 34); });
+    sched(A, rnd(18, 35), () => { shot(A, 'creak', { volume: rnd(0.1, 0.22), pitch: rnd(0.5, 0.8), _pan: rnd(-1, 1), _lp: 1800 }); return rnd(16, 40); });
+  },
+  l6(A) { // MIRROR: the ship's hum played backwards, muffled crew voices down the corridor, whispers
+    const t = ac.currentTime;
+    const lp = flt(A, 'lowpass', 300, 1.2), hg = gn(A, 0.0001), base = gn(A, 0.05);
+    lp.connect(hg); hg.connect(A.out); wet(A, hg, 0.5); lp.connect(base); base.connect(A.out);
+    [[55, 'sawtooth', 0.5, 0], [55, 'sawtooth', 0.5, -9], [110, 'square', 0.1, 4], [165, 'sine', 0.3, 0], [220, 'sine', 0.18, 2]].forEach(([f, ty, v, d]) => {
+      const o = osc(A, ty, f, t, d), og = gn(A, v); o.connect(og); og.connect(lp);
+    });
+    sched(A, 0.5, () => { // swell out of nothing, cut dead (reversed envelope)
+      const t0 = ac.currentTime + 0.05, D = rnd(3.5, 7);
+      hg.gain.setValueAtTime(0.002, t0); hg.gain.exponentialRampToValueAtTime(rnd(0.14, 0.24), t0 + D); hg.gain.linearRampToValueAtTime(0.0001, t0 + D + 0.05);
+      lp.frequency.setValueAtTime(180, t0); lp.frequency.exponentialRampToValueAtTime(rnd(600, 1100), t0 + D); lp.frequency.setValueAtTime(260, t0 + D + 0.06);
+      return D + rnd(0.4, 2.5);
+    });
+    // two voiced "crew" sources through a vowel formant bank, heavily muffled + reverberant
+    const v1 = osc(A, 'sawtooth', 115, t), v2 = osc(A, 'sawtooth', 185, t), g1 = gn(A, 0), g2 = gn(A, 0), pre = gn(A, 1), mix = gn(A, 1);
+    v1.connect(g1); v2.connect(g2); g1.connect(pre); g2.connect(pre);
+    const fb = [700, 1150, 2600].map((f, i) => { const b = flt(A, 'bandpass', f, 7), bgn = gn(A, [1, 0.6, 0.25][i]); pre.connect(b); b.connect(bgn); bgn.connect(mix); return b; });
+    const vlp = flt(A, 'lowpass', 650, 0.7), vout = gn(A, 0.16);
+    chain(mix, vlp, vout, A.out); wet(A, vout, 1.2);
+    sched(A, rnd(4, 8), () => {
+      let tt = ac.currentTime + 0.05;
+      const who = Math.random() < 0.6 ? 0 : 1, G = who ? g2.gain : g1.gain, src = who ? v2 : v1, f0 = who ? rnd(170, 200) : rnd(100, 130);
+      const k = 4 + ((Math.random() * 9) | 0);
+      for (let i = 0; i < k; i++) {
+        const d = rnd(0.09, 0.26), vw = pick(VOWELS);
+        fb.forEach((b, j) => b.frequency.setTargetAtTime(vw[j] * rnd(0.9, 1.1), tt, 0.03));
+        src.frequency.setTargetAtTime(f0 * rnd(0.85, 1.2), tt, 0.05);
+        G.setValueAtTime(0.0001, tt); G.linearRampToValueAtTime(rnd(0.4, 1), tt + d * 0.3); G.linearRampToValueAtTime(0.0001, tt + d);
+        tt += d + (Math.random() < 0.15 ? rnd(0.25, 0.5) : rnd(0.02, 0.09));
+      }
+      return tt - ac.currentTime + (Math.random() < 0.35 ? rnd(0.4, 1.4) : rnd(5, 14));
+    });
+    sched(A, rnd(6, 12), () => { shot(A, 'whisper', { volume: rnd(0.1, 0.2), pitch: rnd(0.75, 1), _pan: rnd(-1, 1), _rev: 1.1 }); return rnd(9, 22); });
+    sched(A, rnd(10, 20), () => { shot(A, 'rwhisper', { volume: rnd(0.12, 0.25), pitch: rnd(0.7, 1), _pan: rnd(-1, 1) }); return rnd(12, 28); });
+    sched(A, rnd(15, 30), () => { shot(A, 'metal_groan', { volume: rnd(0.15, 0.3), pitch: rnd(0.6, 0.9), _pan: rnd(-1, 1), _lp: 900 }); return rnd(20, 45); });
+    sched(A, rnd(20, 40), () => { shot(A, 'beep', { volume: 0.05, pitch: 0.5, _pan: rnd(-1, 1), _rev: 1.2 }); return rnd(25, 60); });
+  },
+  l7(A) { // HOMECOMING: soft night wind, power-line hum, phones ringing down the street, a far howl
+    const t = ac.currentTime;
+    const w = nz(A, 'pink', t, 1), wb = flt(A, 'bandpass', 500, 1.2), wg = gn(A, 0.5);
+    chain(w, wb, wg, A.out); wet(A, wg, 0.15);
+    lfo(A, 0.06, 220, wb.frequency, t); lfo(A, 0.13, 0.25, wg.gain, t);
+    const wl = nz(A, 'brown', t, 1), wll = flt(A, 'lowpass', 200, 0.7), wlg = gn(A, 0.2);
+    chain(wl, wll, wlg, A.out);
+    const ph = gn(A, 0.03);
+    ph.connect(A.out);
+    [[60, 1], [120, 0.7], [180, 0.35], [120.4, 0.4]].forEach(([f, v]) => { const o = osc(A, 'sine', f, t), og = gn(A, v); o.connect(og); og.connect(ph); });
+    lfo(A, 0.21, 0.012, ph.gain, t);
+    const cr = nz(A, 'white', t, 1), cb = flt(A, 'highpass', 5000, 0.7), cg = gn(A, 0); // corona crackle on the lines
+    chain(cr, cb, cg, A.out);
+    sched(A, 0.2, () => {
+      let tt = ac.currentTime + 0.03;
+      const end = tt + 0.6;
+      while (tt < end) { if (Math.random() < 0.4) { cg.gain.setValueAtTime(rnd(0.004, 0.02), tt); cg.gain.exponentialRampToValueAtTime(0.0005, tt + 0.003); } tt += rnd(0.01, 0.08); }
+      return 0.55;
+    });
+    let pan = 0;
+    sched(A, rnd(12, 24), () => { // a phone in some house rings a few times, then stops
+      if (pan === 0) pan = rnd(0.2, 1) * (Math.random() < 0.5 ? -1 : 1);
+      shot(A, 'phone', { volume: rnd(0.05, 0.09), pitch: 1, _pan: pan, _lp: 1400, _rev: 1.2 });
+      if (Math.random() < 0.7) return 3;
+      pan = 0;
+      return rnd(25, 60);
+    });
+    sched(A, rnd(40, 70), () => { shot(A, 'howl', { volume: rnd(0.05, 0.1), pitch: rnd(0.85, 1.1), _pan: rnd(-1, 1), _lp: 1200, _rev: 1.3 }); return rnd(60, 120); });
+    sched(A, rnd(15, 30), () => { shot(A, 'creak', { volume: rnd(0.05, 0.12), pitch: rnd(0.8, 1.2), _pan: rnd(-1, 1), _lp: 2000 }); return rnd(20, 45); });
+  },
+  l8(A) { // THE HEART: massive sub heartbeat, wet squelches, a dark choir drone
+    const t = ac.currentTime;
+    LOOPS.heart_beat(sub(A, 0.55), 0.75, { bpm: 40 });
+    const b = nz(A, 'brown', t, 0.7), bl = flt(A, 'lowpass', 140, 1), bg = gn(A, 0.35);
+    chain(b, bl, bg, A.out);
+    lfo(A, 0.12, 0.15, bg.gain, t);
+    const pre = gn(A, 1), pad = gn(A, 0.5);
+    const fs = [600, 1000, 2500].map((f, i) => { const bp = flt(A, 'bandpass', f, 6 + i * 2), bpg = gn(A, [1, 0.7, 0.4][i] * 2.5); pre.connect(bp); bp.connect(bpg); bpg.connect(pad); return bp; });
+    pad.connect(A.out); wet(A, pad, 1.0);
+    lfo(A, 0.05, 0.25, pad.gain, t);
+    const CH = [[65.41, 77.78, 98.0, 130.81], [61.74, 73.42, 92.5, 123.47], [69.3, 82.41, 103.83, 138.59], [58.27, 69.3, 87.31, 116.54]];
+    const vox = [];
+    CH[0].forEach((f) => {
+      [-8, 7].forEach((d) => {
+        const o = osc(A, 'sawtooth', f, t, d), og = gn(A, 0.12);
+        lfo(A, rnd(4.2, 5.4), 7, o.detune, t);
+        o.connect(og); og.connect(pre); vox.push(o);
+      });
+    });
+    let ci = 0;
+    sched(A, rnd(12, 18), () => {
+      ci = (ci + 1 + ((Math.random() * 2) | 0)) % CH.length;
+      const tt = ac.currentTime;
+      vox.forEach((o, i) => o.frequency.setTargetAtTime(CH[ci][i >> 1], tt, 2));
+      return rnd(12, 22);
+    });
+    sched(A, rnd(3, 6), () => {
+      const v = pick([[600, 1000, 2500], [400, 800, 2600], [300, 870, 2240], [500, 1700, 2600]]);
+      fs.forEach((bp, i) => bp.frequency.setTargetAtTime(v[i], ac.currentTime, 1.8));
+      return rnd(4, 9);
+    });
+    sched(A, rnd(2, 5), () => { shot(A, 'squelch', { volume: rnd(0.15, 0.4), pitch: rnd(0.5, 0.9), _pan: rnd(-1, 1), _lp: 1200 }); return rnd(3, 9); });
+    sched(A, rnd(1, 3), () => { shot(A, 'drip', { volume: rnd(0.1, 0.3), pitch: rnd(0.5, 0.8), _pan: rnd(-1, 1), _rev: 1 }); return rnd(1.5, 5); });
+    sched(A, rnd(15, 30), () => { shot(A, 'growl', { volume: rnd(0.08, 0.16), pitch: rnd(0.35, 0.5), _pan: rnd(-1, 1), _lp: 380, _rev: 1 }); return rnd(20, 45); });
+    sched(A, rnd(10, 20), () => { shot(A, 'creak', { volume: rnd(0.1, 0.2), pitch: rnd(0.4, 0.6), _pan: rnd(-1, 1), _lp: 1500 }); return rnd(12, 30); });
   },
   cutscene(A) {
     const t = ac.currentTime, R = 40;
@@ -1244,6 +1530,9 @@ const SFX_ALIAS = {
   hover: 'ui_hover', select: 'ui_select', ui_click: 'ui_select', confirm: 'ui_select', ui_back: 'ui_hover', type: 'typing', keys: 'typing',
   valve_turn: 'valve', seal: 'valve', crystal: 'shard', singularity: 'shard', shard_pickup: 'shard', collapse: 'explosion', gate_open: 'gate', gate_power: 'gate',
   watcher: 'growl', wraith: 'rwhisper', mimic: 'whisper', stalker: 'click', crawler: 'click', drop: 'drip', water: 'drip', sonar: 'ping',
+  telephone: 'phone', ring: 'phone', ringing: 'phone', phone_call: 'phone', clock: 'tick', clock_tick: 'tick', tock: 'tick', ticking: 'tick',
+  flesh: 'squelch', gore: 'squelch', splat: 'squelch', wet: 'squelch', organic: 'squelch', ice_crack: 'ice', crack: 'ice', frost: 'ice', freeze: 'ice',
+  dog: 'howl', wolf: 'howl', hollow: 'howl', husk: 'ice', brood: 'click',
 };
 const LOOP_ALIAS = {
   breath_loop: 'creature_breath', stalker: 'creature_breath', stalker_breath: 'creature_breath', chitter: 'creature_chitter', crawler: 'creature_chitter',
@@ -1251,14 +1540,18 @@ const LOOP_ALIAS = {
   wind_loop: 'wind', storm: 'wind', void: 'wind', air: 'wind', fire_loop: 'fire', flames: 'fire', burning: 'fire', beacon_loop: 'beacon', signal: 'beacon',
   charge: 'rocket_charge', rocket: 'rocket_charge', engine_charge: 'rocket_charge', steam_loop: 'steam', vent: 'steam', hiss: 'steam', gas: 'steam',
   core: 'warp_core', warp: 'warp_core', gate: 'warp_core', portal: 'warp_core', wormhole: 'warp_core', stream: 'warp_core', dark_energy: 'warp_core', watcher: 'wraith_hum',
+  phone: 'phone_ring', telephone: 'phone_ring', ring: 'phone_ring', ringing: 'phone_ring', heart: 'heart_beat', heartbeat: 'heart_beat', heart_loop: 'heart_beat',
+  fluorescent_light: 'fluorescent', tube: 'fluorescent', neon: 'fluorescent', buzz: 'fluorescent', light_buzz: 'fluorescent', lights: 'fluorescent',
 };
 const AMB_ALIAS = {
   level1: 'l1', level2: 'l2', level3: 'l3', chapter1: 'l1', chapter2: 'l2', chapter3: 'l3', ch1: 'l1', ch2: 'l2', ch3: 'l3',
   1: 'l1', 2: 'l2', 3: 'l3', vesper: 'l1', ark: 'l2', dark: 'l3', void: 'l3', title: 'menu', lobby: 'menu', credits: 'menu', ending: 'cutscene', intro: 'cutscene',
+  level4: 'l4', level5: 'l5', level6: 'l6', level7: 'l7', level8: 'l8', hive: 'l4', station: 'l5', tethys: 'l5', long_night: 'l5', mirror: 'l6',
+  perihelion: 'l6', town: 'l7', home: 'l7', homecoming: 'l7', earth: 'l7', heart: 'l8', finale: 'l8',
   none: 'silence', off: 'silence', '': 'silence', stop: 'silence',
 };
 // closest one-shot for a loop name and vice versa (play('fire') / loop('alarm') etc.)
-const LOOP_TO_SFX = { creature_breath: 'breath', creature_chitter: 'click', wraith_hum: 'rwhisper', engine_hum: 'metal_groan', alarm_loop: 'alarm', wind: 'whisper', fire: 'static', beacon: 'ping', rocket_charge: 'rocket_launch', steam: 'valve', warp_core: 'warp' };
+const LOOP_TO_SFX = { creature_breath: 'breath', creature_chitter: 'click', wraith_hum: 'rwhisper', engine_hum: 'metal_groan', alarm_loop: 'alarm', wind: 'whisper', fire: 'static', beacon: 'ping', rocket_charge: 'rocket_launch', steam: 'valve', warp_core: 'warp', phone_ring: 'phone', heart_beat: 'heartbeat', fluorescent: 'static' };
 const SFX_TO_LOOP = { breath: 'creature_breath', click: 'creature_chitter', whisper: 'wraith_hum', rwhisper: 'wraith_hum', metal_groan: 'engine_hum', alarm: 'alarm_loop', explosion: 'fire', ping: 'beacon', beep: 'beacon', rocket_launch: 'rocket_charge', valve: 'steam', warp: 'warp_core', thunder: 'wind', static: 'wind', growl: 'creature_breath', heartbeat: 'engine_hum' };
 function keyOf(name) { return String(name == null ? '' : name).trim().toLowerCase().replace(/[\s\-.]+/g, '_'); }
 const resCache = new Map();
@@ -1311,7 +1604,7 @@ function resolveAmb(name) {
   const k = keyOf(name);
   if (AMB[k] || k === 'silence') return k;
   if (Object.prototype.hasOwnProperty.call(AMB_ALIAS, k)) return AMB_ALIAS[k];
-  const m = /([123])$/.exec(k);
+  const m = /([1-8])$/.exec(k);
   if (m) return 'l' + m[1];
   return null;
 }

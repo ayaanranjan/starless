@@ -646,7 +646,8 @@ export class LocalPlayer {
       }
     } catch (e) { d = 45; }
     // softer up close (no blow-out at arm's length), stronger throw over open ground
-    this._beamWant = clamp(Math.pow(Math.max(d, 0.1) / 7, FLASH_DECAY), 0.5, 2.6);
+    // (floor 0.16: at ~1 m a wall gets about the same light as one at 7 m, so close surfaces don't tone-map to white)
+    this._beamWant = clamp(Math.pow(Math.max(d, 0.1) / 7, FLASH_DECAY), 0.16, 2.6);
   }
 
   _updateBeamFx(dt) {

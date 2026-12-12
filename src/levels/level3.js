@@ -303,6 +303,7 @@ export default class Level3 {
     this.completed = false; this.sentEnter = false; this.spawnAtGate = false;
     this.noiseT = 0; this.tensionT = 0; this.shakeT = 0; this.groanT = 8; this.saidWatcher = false; this.saidWraith = false;
     this.flickers = []; this.islets = [];
+    this.tl = []; this.trigs = []; this.collapseBeats = 0;
     this.uTime = { value: 0 };
     this._warned = {};
   }
@@ -337,6 +338,7 @@ export default class Level3 {
       (save.shards || []).forEach((b, i) => { if (b) this.collectShard(i, true); });
       if (save.gate) this.activateGate(true);
     }
+    this.setupScares();
     this.updateInteractables();
     this.updateObjective(true);
     if (!save) this.queueIntro();
@@ -751,6 +753,36 @@ export default class Level3 {
   }
   addInteract(o) { try { this.ctx.interact?.add?.(o); this.interactIds.push(o.id); } catch (e) { console.warn('[L3] interact', e); } }
 
+  // ======================= HORROR (v2) =======================
+  // Proximity triggers are local; shard / log / gate beats run from onEvent on every peer.
+  setupScares() {
+    const ctx = this.ctx;
+    ctx.scareDirector = { enabled: true, minGap: 80, maxGap: 170 };
+    const add = (id, pos, radius, fn) => {
+      try {
+        const rm = ctx.addTrigger?.({ id, pos, radius, onEnter: () => { if (!this._disposed) fn(); } });
+        if (typeof rm === 'function') this.trigs.push(rm);
+      } catch (e) { /* scares are optional */ }
+    };
+    // first steps onto the plaza: it is not empty, it is only quiet
+    add('l3_plaza', V(0, 0, 4), 4, () => ctx.scare?.('whisper'));
+    // halfway across the stepping stones: a shape runs across the void
+    add('l3_stones', V(-42.6, 3.0, -4.5), 3, () => { if (!ctx.scare?.('shadow', { force: true })) ctx.scare?.('whisper', { force: true }); });
+    // the Perihelion's corridor: a wraith comes through the hull plating at you
+    add('l3_hull', V(70, 0, 6), 2.6, () => {
+      ctx.scare?.('lunge', { style: 'stalker', force: true });
+      ctx.audio?.play?.('rwhisper', { position: V(71, 1.6, 6), volume: 1 });
+      try { for (const f of this.flickers) if (f.light) f.off = 0.9; } catch (e) { /* */ }
+    });
+  }
+  at(delay, fn) { this.tl.push({ at: this.t + delay, fn }); }
+  nearLocal(pos, r) { const p = this.localPos(); return !!(p && pos && p.distanceTo(pos) < r && !this.ctx.getLocalPlayer?.()?.downed); }
+  // Dev harness (?autoplay): once the wormhole accepts players, walk straight into its centre.
+  autoplayTarget() {
+    if (!this.gateActive || this.t - this.collapseStart <= WORM_OPEN_AT + 0.2) return null;
+    return this._apTarget || (this._apTarget = V(0, L.ringY - 0.9, L.ringZ));
+  }
+
   // ======================= STORY =======================
   say(sp, text, dur = 4) { this.subQueue.push([sp, text, dur]); }
   queueIntro() {
@@ -803,6 +835,10 @@ export default class Level3 {
       if (s) ctx.fx?.burst?.(s.pos, { count: 60, color: 0xc89cff, speed: 4, life: 1.2, size: 0.15 });
       ctx.ui?.notify?.(`Singularity shard recovered (${n}/3)`, 3);
     } catch (e) { /* */ }
+    if (s && this.nearLocal(s.pos, 10)) {
+      if (i === 2) this.at(0.9, () => ctx.scare?.('face', { force: true, variant: 'alien' })); // the highest isle: something was looking back out of the crystal
+      else if (i === 0) this.at(1.4, () => ctx.scare?.('whisper', { force: true }));
+    }
     if (n === 1) this.say('HALE', 'Shard secured. It weighs more than its mass should allow. Carry it carefully.', 4.5);
     else if (n === 2) this.say('HALE', 'Two. The Gate is reacting — I can hear it humming through your suits.', 4.5);
     else if (n === 3) this.say('HALE', 'All three shards. Bring them to the Gate.', 3.5);
@@ -816,6 +852,7 @@ export default class Level3 {
     this.say('HALE', '[LOG] The stars are not going dark. Something is eating them. It is very patient.', 5);
     this.say('HALE', '[LOG] If you are hearing this... you came home to me. I am sorry there is so little left of home.', 6);
     this.say('HALE', 'That was me. Before. I do not remember being so afraid.', 4);
+    this.at(23.5, () => { if (this.nearLocal(V(60, 0, 6), 16)) { this.ctx.scare?.('blackout', { force: true, duration: 2.4 }); this.ctx.audio?.play?.('metal_groan', { position: V(66, 3, 6), volume: 0.8 }); } });
   }
 
   activateGate(fromSave) {
@@ -831,7 +868,9 @@ export default class Level3 {
       ctx.audio?.play?.('gate', { position: ringC, volume: 1 });
       ctx.audio?.stinger?.();
       const lp = ctx.audio?.loop?.('warp_core', { position: ringC, volume: 0.9 }); if (lp) this.loops.push(lp);
-      ctx.fx?.flash?.(0xd8b8ff, 0.8, 1.6); ctx.fx?.shake?.(0.6, 2.0); ctx.fx?.pulseGlitch?.(0.6, 0.6);
+      ctx.fx?.flash?.(0xd8b8ff, fromSave ? 0.8 : 0.45, 1.6); ctx.fx?.shake?.(0.6, 2.0); ctx.fx?.pulseGlitch?.(0.6, 0.6);
+      if (!fromSave) ctx.strobe?.({ duration: 2.2, hz: 7, color: 0xc8a0ff, intensity: 0.6 });
+      if (ctx.scareDirector) ctx.scareDirector.enabled = false; // the run is scripted from here
       ctx.interact?.setEnabled?.('l3_gate', false);
     } catch (e) { /* */ }
     try { this.watcher?.enrage?.(); } catch (e) { /* */ }
@@ -916,6 +955,9 @@ export default class Level3 {
     for (const c of this.creatures) { try { c?.update?.(dt); } catch (e) { this._warn('creature', e); } }
     try { this.watcher?.update?.(dt); } catch (e) { this._warn('watcher', e); }
     try { this.updateSubs(dt); this.updateObjective(); this.retryBeacons(dt); } catch (e) { this._warn('subs', e); }
+    if (this.tl.length) {
+      for (let i = this.tl.length - 1; i >= 0; i--) { const e = this.tl[i]; if (e.at <= this.t) { this.tl.splice(i, 1); try { e.fn(); } catch (err) { this._warn('beat', err); } } }
+    }
   }
 
   updateVisuals(dt) {
@@ -996,6 +1038,17 @@ export default class Level3 {
         c.fallT += dt; const dy = -(3 * c.fallT * c.fallT + c.fallT);
         c.objs.forEach((o, i) => { o.position.y = c.base[i].y + dy; o.rotation.x += c.spin * dt; o.rotation.z += c.spin * 0.6 * dt; if (c.fallT >= 10) o.visible = false; });
       }
+    }
+    // scripted collapse beats: the aperture tears open; the walkway drops into the void
+    if (this.collapseBeats === 0 && ce >= WORM_OPEN_AT) {
+      this.collapseBeats = 1;
+      try { ctx.strobe?.({ duration: 1.1, hz: 10, color: 0xbfe6ff, intensity: 0.55 }); ctx.fx?.shake?.(0.7, 1.2); ctx.audio?.play?.('warp', { position: V(0, L.ringY, L.ringZ), volume: 0.9 }); } catch (e) { /* */ }
+    } else if (this.collapseBeats === 1 && ce >= 12) {
+      this.collapseBeats = 2;
+      try {
+        ctx.strobe?.({ duration: 1.0, hz: 8, color: 0xff60c0, intensity: 0.5 }); ctx.fx?.shake?.(0.9, 1.4);
+        ctx.audio?.play?.('screech', { position: V(-34, 40, -175), volume: 1, pitch: 0.55 }); // the Watcher
+      } catch (e) { /* */ }
     }
     // screen: shaking + glitch
     try {
@@ -1099,6 +1152,8 @@ export default class Level3 {
     try { ctx.setGravity?.(-18); ctx.setOxygenDrain?.(0); } catch (e) { /* */ }
     if (this._oldFar && ctx.camera) { ctx.camera.far = this._oldFar; ctx.camera.updateProjectionMatrix(); }
     for (const id of this.interactIds) { try { ctx.interact?.remove?.(id); } catch (e) { /* */ } }
+    for (const rm of this.trigs) { try { rm(); } catch (e) { /* */ } }
+    this.trigs = []; this.tl = [];
     for (const o of this.objs) {
       try {
         ctx.scene.remove(o);

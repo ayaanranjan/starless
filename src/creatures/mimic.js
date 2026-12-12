@@ -1,4 +1,5 @@
 // Mimic (Ch.II): featureless astronaut silhouette. Stands still, watches, dissolves when lit/approached, rushes when you look away.
+// opts.suitColor (hex, optional, Ch.VI doppelgangers): tints the suit/rim/dissolve edge in a crew colour; omitted = original look.
 import * as THREE from 'three';
 import { SKIN_U, CreatureBase, acquireShared, mesh, group, damp, dampAngle, clamp, rand, fogShaderMaterial, GLSL_NOISE, validTarget, isLit, lookAngle, los, playerEye, yawTo, wrapAngle } from './common.js';
 
@@ -21,7 +22,7 @@ void main(){
   #include <fog_vertex>
 }`;
 const FRAG = `
-uniform float uTime; uniform float uDissolve; uniform vec3 uEdge; uniform float uFlash;
+uniform float uTime; uniform float uDissolve; uniform vec3 uEdge; uniform float uFlash; uniform vec3 uSuit; uniform float uSuitAmt;
 varying vec3 vLocal; varying vec3 vN; varying vec3 vV; varying vec3 vVP;
 ${GLSL_NOISE}
 void main(){
@@ -42,6 +43,7 @@ void main(){
   vec3 col = vec3(0.010, 0.010, 0.013) * (0.7 + 0.6 * n);
   col += fl * (vec3(0.045, 0.043, 0.048) * ndv + vec3(0.8, 0.88, 0.95) * pow(ndv, 40.0) * (0.4 + 0.6 * n) + vec3(0.10, 0.17, 0.2) * rim);
   col += rim * vec3(0.03, 0.04, 0.05) + vein * pulse * vec3(0.025, 0.07, 0.09) * (0.35 + 3.0 * on);
+  col += uSuitAmt * (uSuit * (0.035 + 0.3 * rim) * (0.6 + 0.4 * n) + fl * uSuit * 0.22 * ndv);
   col += edge * uEdge * 1.5 + hot * vec3(2.6, 2.45, 2.2);
   gl_FragColor = vec4(col, 1.0);
   #include <fog_fragment>
@@ -55,9 +57,11 @@ export class Mimic extends CreatureBase {
     this.radius = 0.35; this.height = 1.8;
     this.sprint = opts.speed ?? 7; this.dmg = opts.damage ?? 20;
     const S = this.S = acquireShared('mimic', buildShared);
-    this.mat = fogShaderMaterial({ uniforms: { uTime: { value: 0 }, uDissolve: { value: 0 }, uEdge: { value: new THREE.Color(0x9fd8ff).multiplyScalar(1.6) } }, vertex: VERT, fragment: FRAG });
+    const suit = opts.suitColor != null ? new THREE.Color(opts.suitColor) : null;
+    this.mat = fogShaderMaterial({ uniforms: { uTime: { value: 0 }, uDissolve: { value: 0 }, uEdge: { value: (suit ? suit.clone() : new THREE.Color(0x9fd8ff)).multiplyScalar(1.6) },
+      uSuit: { value: suit ? suit.clone() : new THREE.Color(0, 0, 0) }, uSuitAmt: { value: suit ? 1 : 0 } }, vertex: VERT, fragment: FRAG });
     this.mat.uniforms.uFlash = SKIN_U.uFlash;
-    this.visorMat = new THREE.MeshBasicMaterial({ color: 0x5f93a6, transparent: true, opacity: 0.3, depthWrite: false });
+    this.visorMat = new THREE.MeshBasicMaterial({ color: suit ? suit.clone().lerp(new THREE.Color(0x5f93a6), 0.35) : 0x5f93a6, transparent: true, opacity: 0.3, depthWrite: false });
     const m = this.mat;
     const hips = this.hips = group(this.object, 0, 0.98, 0);
     const torso = this.torso = group(hips);

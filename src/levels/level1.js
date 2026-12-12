@@ -165,7 +165,51 @@ export default class Level1 {
     ctx.setOxygenDrain?.(0.8);
     O2.forEach(([x, z]) => ctx.addOxygenZone?.(new THREE.Vector3(x, H(x, z), z), 4));
     ctx.audio?.ambience?.('l1');
+    this._setupScares();
     this._refreshObjective(true);
+  }
+
+  // ------------------------------------------------------------ v2 horror pass
+  // Scripted scares are cosmetic and LOCAL: proximity triggers fire for whoever walks in; co-op beats are played from
+  // onEvent on every peer (strobes / face at the launch failure / lunge for whoever stands at a part when it's taken).
+  _setupScares() {
+    const ctx = this.ctx, H = this.h;
+    this.trigs = [];
+    ctx.scareDirector = { enabled: true, minGap: 80, maxGap: 170 }; // open basin: sparse ambient scares, the stalkers do the rest
+    const add = (id, x, z, radius, fn) => {
+      try {
+        const rm = ctx.addTrigger?.({ id, pos: new THREE.Vector3(x, H(x, z), z), radius, onEnter: () => { if (!this.disposed) fn(); } });
+        if (typeof rm === 'function') this.trigs.push(rm);
+      } catch (e) { /* scares are optional */ }
+    };
+    const at = (x, z, dy) => new THREE.Vector3(x, H(x, z) + (dy || 1.2), z);
+    // under the great ribcage west of the path everything dies at once — and something is standing there when it comes back
+    add('l1_ribs', -38, -2, 6, () => {
+      ctx.scare?.('blackout', { force: true, duration: 2.6 });
+      ctx.audio?.play?.('click', { position: at(-33, -7), volume: 0.9, pitch: 0.85 });
+    });
+    // southern ribcage: a tall shape lopes between the bones
+    add('l1_ribs2', 52, -96, 7, () => {
+      if (!ctx.scare?.('shadow', { force: true })) ctx.scare?.('whisper', { force: true });
+      ctx.audio?.play?.('click', { position: at(58, -90), volume: 0.7 });
+    });
+    // the shuttle wreck breathes
+    add('l1_shuttle', SITES.shuttle.x + 5, SITES.shuttle.z + 6, 5, () => {
+      ctx.scare?.('whisper', { force: true });
+      ctx.audio?.play?.('metal_groan', { position: at(SITES.shuttle.x, SITES.shuttle.z, 1.5), volume: 0.6, pitch: 0.8 });
+    });
+    // inside the stone maze the clicking comes from every side
+    add('l1_maze', SITES.maze.x, SITES.maze.z, 11, () => {
+      for (let k = 0; k < 4; k++) this._at(0.3 + k * 0.55, () => { const a = k * 1.7 + 0.4; ctx.audio?.play?.('click', { position: at(SITES.maze.x + Math.cos(a) * 12, SITES.maze.z + Math.sin(a) * 12, 2), volume: 0.8, pitch: 0.9 + k * 0.05 }); });
+      this._at(2.8, () => ctx.scare?.('whisper'));
+    });
+    // Ruiz's body: someone was listening to the log with you
+    add('l1_ruiz', LOGS[2].x, LOGS[2].z, 5, () => { if (!ctx.scare?.('shadow')) ctx.scare?.('whisper'); });
+  }
+
+  _nearLocal(pos, r) {
+    const me = this.ctx.getLocalPlayer?.();
+    return !!(me?.position && !me.downed && me.position.distanceTo(pos) < r);
   }
 
   _intro() {
@@ -635,6 +679,10 @@ export default class Level1 {
         this._applyPart(i, false);
         const n = this.st.parts.reduce((a, b) => a + b, 0);
         if (host) this._alertNearest(this.parts[i].pos, 1);
+        if (i === 1 && this._nearLocal(this.parts[i].pos, 10)) {
+          // the bone nest wasn't empty
+          this._at(0.7, () => { ctx.scare?.('lunge', { style: 'stalker', force: true }); ctx.audio?.play?.('click', { position: this.parts[1].pos.clone().setY(this.parts[1].pos.y + 1.5), volume: 1 }); });
+        } else if (i === 3 && this._nearLocal(this.parts[i].pos, 10)) this._at(1.2, () => ctx.scare?.('whisper', { force: true }));
         if (n >= 4) {
           this._setPhase('install');
           ctx.ui?.subtitle?.('HALE', 'All four components. Get them to the Kestrel rocket — north plateau. Follow the red light.', 5);
@@ -665,6 +713,9 @@ export default class Level1 {
         const i = data.i | 0;
         if (i < 0 || i >= this.valves.length || this.st.ph !== 'valves' || this.st.valves[i]) return;
         this._applyValve(i, false);
+        this.nextStrike = Math.min(this.nextStrike, 0.25); // the sky answers the clang
+        this._strobeT = this.clock;
+        this._at(0.3, () => ctx.strobe?.({ duration: 0.8, hz: 11, color: 0xc8ffd8, intensity: 0.55 }));
         if (host) { for (const s of this.stalkers) { if (s?.position && s.position.distanceTo(this.valves[i].pos) < 40) try { s.hearNoise?.(this.valves[i].pos, 2.2); } catch (e) { /* */ } } }
         if (this.st.valves.every((v) => v)) {
           this._setPhase('relaunch');
@@ -715,7 +766,8 @@ export default class Level1 {
     const p = R.clone(); p.y += 2;
     ctx.audio?.play?.('explosion', { position: p, volume: 1 });
     ctx.audio?.play?.('rocket_fail', { position: p, volume: 1 });
-    ctx.fx?.flash?.(0xffa050, 0.8, 0.6);
+    ctx.fx?.flash?.(0xffa050, 0.5, 0.6);
+    ctx.strobe?.({ duration: 1.3, hz: 9, color: 0xffa050, intensity: 0.6 });
     ctx.fx?.shake?.(1.2, 1.6);
     ctx.fx?.pulseGlitch?.(0.4, 0.5);
     for (let k = 0; k < 3; k++) ctx.fx?.burst?.(this._v.set(R.x + (k - 1) * 2.5, R.y + 1 + k, R.z + 2).clone(), { count: 90, color: k === 1 ? 0xffe0a0 : 0xff6020, speed: 14, life: 1.4, size: 0.5 });
@@ -724,6 +776,8 @@ export default class Level1 {
     this._setPhase('valves');
     ctx.ui?.subtitle?.('HALE', 'Coolant line ruptured. Launch aborted.', 3.5);
     this._at(4, () => ctx.ui?.subtitle?.('HALE', 'Three valves venting at the base. Seal them by hand. And crew... they heard that.', 5));
+    this._at(2.3, () => ctx.scare?.('face', { force: true, variant: 'burnt' })); // in the smoke, for a heartbeat: a face
+    this._at(7.5, () => ctx.audio?.play?.('screech', { position: this._v.set(R.x - 40, R.y + 4, R.z + 30).clone(), volume: 0.8, pitch: 0.8 }));
     this.nextStrike = 1.5;
     if (ctx.isHost) {
       for (const [id, pl] of this._players()) {
@@ -746,7 +800,7 @@ export default class Level1 {
     sub(1, 'Three...', 1); sub(2, 'two...', 1); sub(3, 'one...', 1);
     this._at(1, () => { ctx.fx?.shake?.(0.3, 1.5); this.fire.setActive(this.exhaust, true); this.smoke.setActive(this.rocketSmoke, true); });
     this._at(2, () => ctx.fx?.shake?.(0.6, 1.5));
-    this._at(3, () => { ctx.fx?.shake?.(1.0, 2.5); ctx.audio?.play?.('rocket_launch', { position: R, volume: 1 }); });
+    this._at(3, () => { ctx.fx?.shake?.(1.0, 2.5); ctx.audio?.play?.('rocket_launch', { position: R, volume: 1 }); ctx.strobe?.({ duration: 1.4, hz: 8, color: 0xffc080, intensity: 0.5 }); });
     for (let k = 0; k < 6; k++) this._at(1.5 + k * 0.5, () => ctx.fx?.burst?.(this._v.set(R.x + (Math.random() - 0.5) * 6, R.y + 0.5, R.z + (Math.random() - 0.5) * 6).clone(), { count: 50, color: 0xffa040, speed: 12, life: 1.2, size: 0.5 }));
     this._at(4.2, () => { ctx.fx?.flash?.(0xfff2d0, 1, 1.4); ctx.fx?.pulseGlitch?.(0.6, 0.8); });
     if (ctx.isHost) this._at(5.2, () => { this._setPhase('done'); ctx.completeLevel?.(); });
@@ -856,6 +910,10 @@ export default class Level1 {
         this.boltT = 0.26;
       } catch (e) { /* */ }
       const near = 1 - (dist - 70) / 120;
+      if (this.st.ph === 'valves' && near > 0.55 && this.clock - (this._strobeT || -99) > 12) {
+        this._strobeT = this.clock;
+        this.ctx.strobe?.({ duration: 0.45, hz: 12, color: 0xb8ffcc, intensity: 0.4 });
+      }
       this.flashAmt = Math.max(this.flashAmt, 0.55 + near * 0.45);
       this.ctx.fx?.flash?.(0xb8ffcc, 0.12 + near * 0.15, 0.25);
       this._at(0.4 + dist / 110, () => this.ctx.audio?.play?.('thunder', { volume: 0.5 + near * 0.5 }));
@@ -1009,6 +1067,8 @@ export default class Level1 {
     for (const c of this.creatures) { try { c?.dispose?.(); } catch (e) { /* */ } }
     this.creatures.length = 0; this.stalkers.length = 0;
     this.timeline.length = 0;
+    for (const rm of this.trigs || []) { try { rm(); } catch (e) { /* */ } }
+    if (this.trigs) this.trigs.length = 0;
     try { this.ctx.audio?.setTension?.(0); } catch (e) { /* */ }
     try { this.ctx.fx?.setGrade?.({ saturation: 1, exposure: 1, tint: [1, 1, 1] }); } catch (e) { /* */ }
     try {
